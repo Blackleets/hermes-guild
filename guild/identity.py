@@ -196,12 +196,15 @@ def verify(public_key: str, message: str, signature: str) -> bool:
 # la escalera de Montgomery y el clamp de la RFC. Python puro, solo
 # hashlib/secrets como el resto del módulo.
 #
-# Validación: el vector de clave de Alice de RFC 7748 §6.1
-# (X25519(privada_alice, punto base) = pública_alice) se comprueba
-# byte a byte en la suite. El secreto compartido de ese mismo ejemplo
-# NO se usa como vector (no pudo reproducirse con certeza al
-# implementarlo): la simetría DH se valida por roundtrip con claves
-# generadas (ambos lados derivan el mismo secreto; un tercero, no).
+# Validación (completada en v0.7.0): el ejemplo COMPLETO de
+# RFC 7748 §6.1 se comprueba byte a byte en la suite — las claves
+# públicas de Alice y de Bob desde sus privadas y el secreto
+# compartido K derivado desde AMBOS lados
+# (tests/test_v07_vectores.py). Al implementar (v0.6.0) el secreto
+# no se reprodujo con certeza y NO se fingió como vector: la causa
+# era la constante usada entonces, no la escalera; con los valores
+# del texto del RFC, casa exacto. La simetría DH con claves
+# generadas se sigue validando además por roundtrip.
 # --------------------------------------------------------------------------
 
 _A24 = 121665  # (486662 - 2) / 4

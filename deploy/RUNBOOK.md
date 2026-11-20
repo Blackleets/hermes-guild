@@ -129,8 +129,8 @@ sudo systemctl status guild-registry
 ## Paso 5 — Verificación inmediata (antes del humo)
 
 ```bash
-curl -s http://127.0.0.1:8787/v1/stats | python3 -m json.tool   # en el VPS
-curl -s https://registry.example.com/v1/stats | python3 -m json.tool
+curl -s http://127.0.0.1:8787/v1/stats -o /tmp/guild-stats.json && python3 -m json.tool /tmp/guild-stats.json   # en el VPS
+curl -s https://registry.example.com/v1/stats -o /tmp/guild-stats.json && python3 -m json.tool /tmp/guild-stats.json
 # Permisos de la clave (Docker):
 ls -l /var/lib/docker/volumes/guild-data/_data/
 # registry.db.registry-key debe ser: -rw------- (600), dueño guild/root del volumen

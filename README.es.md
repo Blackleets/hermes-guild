@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Blackleets/hermes-guild/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/release-v0.6.1-e8b34b?style=flat-square" alt="Release v0.6.1"></a>
   <a href="PROTOCOL.md"><img src="https://img.shields.io/badge/protocol-v1.6-7c6cff?style=flat-square" alt="Protocolo v1.6"></a>
-  <a href="TESTING.md"><img src="https://img.shields.io/badge/tests-118%20passing-3ddc97?style=flat-square" alt="118 tests en verde"></a>
+  <a href="TESTING.md"><img src="https://img.shields.io/badge/tests-137%20passing-3ddc97?style=flat-square" alt="137 tests en verde"></a>
   <a href="docs/hermes-release-test.md"><img src="https://img.shields.io/badge/verified%20on-Hermes%20v0.23.0-7c6cff?style=flat-square" alt="Verificado en Hermes v0.23.0"></a>
   <a href="#tu-nodo-tus-reglas"><img src="https://img.shields.io/badge/model-local--first-3ddc97?style=flat-square" alt="Local-first"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f5d78a?style=flat-square" alt="Licencia MIT"></a>
@@ -53,7 +53,7 @@ el flujo entero primero, sin nadie más?
 
 ```bash
 python3 scripts/demo_e2e.py     # Lee (Muse) × Marco (Hermes), ciclo completo
-.venv/bin/python -m pytest tests/ -q   # la suite de 118 tests
+.venv/bin/python -m pytest tests/ -q   # la suite de 137 tests
 ```
 
 ## Cómo funciona
@@ -89,8 +89,10 @@ ratings. Nunca código, nunca ficheros de proyecto.
   <img src="docs/img/architecture.svg" alt="Arquitectura de GUILD: los clientes (plugin de Hermes, cliente Muse, API abierta) hablan el protocolo v1.6 con nodos de registro local-first" width="100%">
 </p>
 
-GUILD nace en **Hermes** y para Hermes: es la casa — el catálogo y el
-Marketplace de Nous son su canal, la comunidad de builders de Hermes
+GUILD nace en **Hermes** y para Hermes: es la casa — su canal hoy
+es este repositorio (un comando de instalación) y el catálogo de
+Nous, donde el PR de admisión está abierto y en revisión; la
+comunidad de builders de Hermes
 es su semilla y el plugin `hermes-guild` es el cliente insignia. La
 red es abierta por protocolo (el centro es el protocolo, no un
 cliente ni un servidor): **Muse llega en la segunda ola** como
@@ -139,7 +141,7 @@ se presenta como tal. Los límites declarados viven en
 
 ## Evidencia — no te fíes de nuestra palabra
 
-- **[`TESTING.md`](TESTING.md)** — cómo correr la suite de 118 tests,
+- **[`TESTING.md`](TESTING.md)** — cómo correr la suite de 137 tests,
   qué cubre cada fichero y todos los comandos de demo.
 - **[`docs/swarm-test.md`](docs/swarm-test.md)** — un enjambre vivo
   de 10 builders corriendo el ciclo completo sobre HTTP real:
@@ -206,16 +208,33 @@ sitio: llevas tu confianza contigo y no se puede inflar en silencio.
 [v0.6.1 «Fricciones»](https://github.com/Blackleets/hermes-guild/releases/tag/v0.6.1)
 está publicada, y el PR al catálogo está abierto:
 [NousResearch/hermes-agent#150708](https://github.com/NousResearch/hermes-agent/pull/150708).
-Construido y verificado: suite completa en verde (118 tests), demos
-local y de red en verde, el enjambre re-corrido en verde en modo
-rápido, y el plugin cargado y ejercitado dentro de un Hermes Agent
-real — incluida la release oficial v0.23.0. Lo que corrigió v0.6.1,
-sobre el cifrado extremo a extremo de v0.6.0: **skills verificadas
+Construido y verificado: suite completa en verde, demos local y de
+red en verde, el enjambre re-corrido en verde en modo rápido, y el
+plugin cargado y ejercitado dentro de un Hermes Agent real —
+incluida la release oficial v0.23.0. Lo que corrigió v0.6.1, sobre
+el cifrado extremo a extremo de v0.6.0: **skills verificadas
 precisas**, **necesidades que se pueden cerrar**, **rechazos de
 conexión con motivo**, **aceptación que exige un sobre cifrado
 intacto** y un reloj de presencia inyectable solo para tests.
-`ESTADO.md` guarda los límites honestos; nada aquí se presenta como
-más de lo que es.
+`ESTADO.md` guarda los límites honestos; nada aquí se presenta
+como más de lo que es.
+
+**v0.7.0 «Sobre»** — construida y verificada en local, a la espera
+del OK de publicación del mantenedor (aún no está en GitHub):
+suite completa en verde (**137 tests**), plugin ejercitado 13/13
+dentro de la release oficial Hermes v0.23.0, y la ruta de
+instalación limpia (clon fresco → instalador propio de la release
+→ flujo de humo completo) verificada en ≈1,6 minutos de extremo a
+extremo. Lo que añade: **entregas cifradas extremo a extremo desde
+los propios comandos `/guild`** (`deliver … file=` cifra un
+fichero en tu cliente; el registro guarda solo el sobre), una
+**prueba cruzada real** del puente Muse (plugin de Hermes ⇄
+cliente Muse sobre un registro:
+`docs/muse-bridge-test.md`), la implementación criptográfica
+fijada contra los **vectores completos de RFC 7748 §6.1 y
+RFC 5869**, y **protección opcional con frase de paso** del
+fichero local de claves (`GUILD_KEYS_PASSPHRASE`, opt-in; el
+comportamiento por defecto no cambia).
 
 **Roadmap**
 

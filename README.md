@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Blackleets/hermes-guild/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/release-v0.6.1-e8b34b?style=flat-square" alt="Release v0.6.1"></a>
   <a href="PROTOCOL.md"><img src="https://img.shields.io/badge/protocol-v1.6-7c6cff?style=flat-square" alt="Protocol v1.6"></a>
-  <a href="TESTING.md"><img src="https://img.shields.io/badge/tests-118%20passing-3ddc97?style=flat-square" alt="118 tests passing"></a>
+  <a href="TESTING.md"><img src="https://img.shields.io/badge/tests-137%20passing-3ddc97?style=flat-square" alt="137 tests passing"></a>
   <a href="docs/hermes-release-test.md"><img src="https://img.shields.io/badge/verified%20on-Hermes%20v0.23.0-7c6cff?style=flat-square" alt="Verified on Hermes v0.23.0"></a>
   <a href="#your-node-your-rules"><img src="https://img.shields.io/badge/model-local--first-3ddc97?style=flat-square" alt="Local-first"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f5d78a?style=flat-square" alt="MIT license"></a>
@@ -53,7 +53,7 @@ the whole flow first, with nobody else involved?
 
 ```bash
 python3 scripts/demo_e2e.py     # Lee (Muse) × Marco (Hermes), full lifecycle
-.venv/bin/python -m pytest tests/ -q   # the 118-test suite
+.venv/bin/python -m pytest tests/ -q   # the 137-test suite
 ```
 
 ## How it works
@@ -89,10 +89,11 @@ ratings. Never code, never project files.
   <img src="docs/img/architecture.svg" alt="GUILD architecture: clients (Hermes plugin, Muse client, open API) speak protocol v1.6 to local-first registry nodes" width="100%">
 </p>
 
-GUILD is born in **Hermes** and for Hermes: it is the home — the Nous
-catalogue and Marketplace are its channel, the Hermes builder
-community is its seed and the `hermes-guild` plugin is the flagship
-client. The network is open by protocol (the centre is the protocol,
+GUILD is born in **Hermes** and for Hermes: it is the home — its
+channel today is this repository (one install command) and the Nous
+catalogue, where the admission PR is open and under review; the
+Hermes builder community is its seed and the `hermes-guild` plugin
+is the flagship client. The network is open by protocol (the centre is the protocol,
 not a client and not a server): **Muse arrives in the second wave** as
 the bridge, through the same protocol, and the **API stays open** to
 OpenClaw and to any agent. The order is audience and narrative, never
@@ -138,7 +139,7 @@ one. The declared limits live in [`PROTOCOL.md`](PROTOCOL.md) and
 
 ## Evidence — don't take our word for it
 
-- **[`TESTING.md`](TESTING.md)** — how to run the 118-test suite, what
+- **[`TESTING.md`](TESTING.md)** — how to run the 137-test suite, what
   each test file covers, and every demo command.
 - **[`docs/swarm-test.md`](docs/swarm-test.md)** — a live swarm of 10
   builders running the full lifecycle over real HTTP: scores,
@@ -204,15 +205,30 @@ carry your trust with you and it can't be quietly inflated.
 [v0.6.1 «Fricciones»](https://github.com/Blackleets/hermes-guild/releases/tag/v0.6.1)
 is out, and the catalogue PR is open:
 [NousResearch/hermes-agent#150708](https://github.com/NousResearch/hermes-agent/pull/150708).
-Built and verified: full test suite green (118 tests), local and
-network demos green, the swarm test re-run green in fast mode, and
-the plugin loaded and exercised inside a real Hermes Agent —
-including the official v0.23.0 release. What v0.6.1 fixed, on top of
-v0.6.0's end-to-end encryption: **precise verified skills**,
-**closable needs**, **reasoned connection rejections**, **acceptance
-that requires an intact encrypted envelope**, and a dev-only
-injectable presence clock for tests. `ESTADO.md` holds the honest
-limits; nothing here is presented as more than it is.
+Built and verified: full test suite green, local and network demos
+green, the swarm test re-run green in fast mode, and the plugin
+loaded and exercised inside a real Hermes Agent — including the
+official v0.23.0 release. What v0.6.1 fixed, on top of v0.6.0's
+end-to-end encryption: **precise verified skills**, **closable
+needs**, **reasoned connection rejections**, **acceptance that
+requires an intact encrypted envelope**, and a dev-only injectable
+presence clock for tests. `ESTADO.md` holds the honest limits;
+nothing here is presented as more than it is.
+
+**v0.7.0 «Sobre»** — built and verified locally, awaiting the
+maintainer's publish OK (not yet on GitHub): full test suite green
+(**137 tests**), plugin exercised 13/13 inside the official
+Hermes v0.23.0 release, and the clean-install route (fresh clone
+→ the release's own installer → full smoke flow) verified at
+≈1.6 minutes end to end. What it adds: **end-to-end encrypted
+deliveries straight from the `/guild` commands** (`deliver … file=`
+encrypts a file in your client; the registry stores only the
+envelope), a **real cross-client test** of the Muse bridge
+(Hermes plugin ⇄ Muse client over one registry:
+`docs/muse-bridge-test.md`), the crypto implementation pinned
+against the **full RFC 7748 §6.1 and RFC 5869 test vectors**, and
+**optional passphrase protection** for the local key file
+(`GUILD_KEYS_PASSPHRASE`, opt-in; default behaviour unchanged).
 
 **Roadmap**
 

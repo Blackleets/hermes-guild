@@ -7,11 +7,12 @@ siempre es del dueño.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 
 try:
-    from .guild import identity, matching, transport as _transport
+    from .guild import e2e, identity, keystore, matching, transport as _transport
     from .guild.needs import NEED_TYPES, need_type_label
     from .guild.paths import data_dir, db_path, keys_path, state_path
     from .guild.portable import verify_export
@@ -22,7 +23,7 @@ except ImportError:
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent))
-    from guild import identity, matching, transport as _transport
+    from guild import e2e, identity, keystore, matching, transport as _transport
     from guild.needs import NEED_TYPES, need_type_label
     from guild.paths import data_dir, db_path, keys_path, state_path
     from guild.portable import verify_export
@@ -44,9 +45,13 @@ HELP = (
     "  /guild connect @handle [post_id] \"mensaje\" [contrato=\"entregable\" hecho=\"definición de hecho\" fecha=YYYY-MM-DD]\n"
     "      el contrato se propone al conectar y el dueño lo acepta al aprobar la conexión\n"
     "  /guild approve <connection_id> · /guild reject <connection_id> [motivo…] — el motivo lo ve el solicitante\n"
-    "  /guild deliver <connection_id> \"título\" \"resumen\" [skills=a,b] — firma con tu clave local si está guardada;\n"
+    "  /guild deliver <connection_id> \"título\" \"resumen\" [skills=a,b] [file=ruta] — firma con tu clave local si está guardada;\n"
     "      skills= declara qué habilidades del post cubre la entrega: son las que se te verificarán si el dueño acepta\n"
+    "      file= adjunta el contenido de un fichero CIFRADO E2E para el dueño: se cifra en tu máquina con su clave\n"
+    "      pública y el registro guarda solo el sobre (si el dueño no tiene clave de cifrado, error claro: nunca va en claro)\n"
     "  /guild keys — tu clave local de firma (estado y huella) · /guild keys forget — borrarla de esta máquina\n"
+    "      /guild keys protect — cifrarla con frase de paso (opt-in: la frase vive en la variable de entorno\n"
+    "      GUILD_KEYS_PASSPHRASE, nunca en un fichero; sin esa variable, keys.json va en claro con 0600, como siempre)\n"
     "  /guild review <delivery_id> accept|return [notas]\n"
     "  /guild rate @handle <útil 1-5> <claro 1-5> <a-tiempo 1-5> [connection_id]\n"
     "  /guild export-reputation [ruta.json] — tu reputación portable, firmada por el registro\n"
@@ -113,11 +118,27 @@ def _write_secret_file(path, text: str) -> bool:
     return True
 
 
+def _keys_passphrase() -> str:
+    """Frase de paso opcional de la clave local (v0.7.0): vive en
+    el entorno (GUILD_KEYS_PASSPHRASE), nunca en un fichero.
+    Sin variable, no hay frase y keys.json va en claro (0600),
+    exactamente como desde v0.6."""
+    import os
+    return os.environ.get("GUILD_KEYS_PASSPHRASE") or ""
+
+
 def _save_local_keys(profile_id: str, handle: str,
                      private_key: str, enc_private_key: str) -> bool:
     datos = {"profile_id": profile_id, "handle": handle,
              "private_key": private_key or "",
              "enc_private_key": enc_private_key or ""}
+    frase = _keys_passphrase()
+    if frase:
+        # Opt-in: con frase en el entorno, el fichero se guarda
+        # CIFRADO (GUILD-KEYS-1, guild/keystore.py). El 0600 se
+        # mantiene igual: son dos capas, no una u otra.
+        datos = keystore.protect(datos, frase,
+                                 profile_id=profile_id, handle=handle)
     try:
         return _write_secret_file(keys_path(), json.dumps(datos, indent=2))
     except OSError:
@@ -129,9 +150,22 @@ def _load_local_keys() -> dict:
     if kp.exists():
         try:
             data = json.loads(kp.read_text())
-            return data if isinstance(data, dict) else {}
         except Exception:
             return {}
+        if not isinstance(data, dict):
+            return {}
+        if keystore.is_protected(data):
+            # Fichero protegido: sin la frase correcta en el
+            # entorno, la clave NO se carga ({} = «sin clave» para
+            # quien llama; el comando keys explica el porqué).
+            frase = _keys_passphrase()
+            if not frase:
+                return {}
+            try:
+                return keystore.unprotect(data, frase)
+            except keystore.KeystoreError:
+                return {}
+        return data
     return {}
 
 
@@ -211,14 +245,24 @@ def guild_command(raw_args: str) -> str:
             claves_ok = _save_local_keys(prof["id"], prof["handle"],
                                          prof.get("private_key", ""),
                                          prof.get("enc_private_key", ""))
-            linea_clave = (
-                "🔐 Tu clave privada quedó guardada SOLO en esta máquina "
-                "(keys.json, permisos 0600): /guild deliver firmará de verdad. "
-                "Bórrala cuando quieras con /guild keys forget.\n"
-                if claves_ok else
-                "⚠️ No pude guardar tu clave privada con permisos seguros "
-                "(0600): NO la he guardado, y /guild deliver irá SIN firmar "
-                "(avisando) hasta que exista una clave local.\n")
+            if claves_ok and _keys_passphrase():
+                linea_clave = (
+                    "🔐 Tu clave privada quedó guardada SOLO en esta máquina "
+                    "(keys.json, permisos 0600) y CIFRADA con tu frase de "
+                    "paso (GUILD_KEYS_PASSPHRASE estaba en el entorno): "
+                    "/guild deliver firmará mientras la frase siga en el "
+                    "entorno; sin ella, la clave queda bloqueada y las "
+                    "entregas irán SIN firmar (avisando). Bórrala cuando "
+                    "quieras con /guild keys forget.\n")
+            else:
+                linea_clave = (
+                    "🔐 Tu clave privada quedó guardada SOLO en esta máquina "
+                    "(keys.json, permisos 0600): /guild deliver firmará de verdad. "
+                    "Bórrala cuando quieras con /guild keys forget.\n"
+                    if claves_ok else
+                    "⚠️ No pude guardar tu clave privada con permisos seguros "
+                    "(0600): NO la he guardado, y /guild deliver irá SIN firmar "
+                    "(avisando) hasta que exista una clave local.\n")
             return (f"✅ Bienvenido a GUILD, @{prof['handle']} ({prof['platform']}).\n"
                     f"Tu API key (guárdala, no se vuelve a mostrar): {prof['api_key']}\n"
                     f"{linea_clave}"
@@ -465,22 +509,76 @@ def guild_command(raw_args: str) -> str:
             # eso es el resumen, como siempre.
             resto = parts[3:]
             tok_skills = [t for t in resto if t.startswith("skills=")]
-            otros = [t for t in resto if not t.startswith("skills=")]
+            tok_file = [t for t in resto if t.startswith("file=")]
+            otros = [t for t in resto
+                     if not t.startswith("skills=") and not t.startswith("file=")]
             resumen = otros[0] if otros else ""
             cubre = _csv(tok_skills[0].split("=", 1)[1]) if tok_skills else None
+            # Contenido cifrado E2E desde el comando (v0.7.0, «Sobre»):
+            # un token file=<ruta> adjunta el contenido de un fichero
+            # local. Se lee AQUÍ, se cifra en esta máquina con la
+            # pública X25519 del dueño (la misma construcción
+            # GUILD-E2E-1 de la vía API) y al registro solo llega el
+            # sobre: el texto en claro jamás sale del cliente. Sin
+            # file=, la entrega es la de siempre (solo metadatos).
+            enc = None
+            payload_ref = ""
+            linea_cifrado = ""
+            if tok_file:
+                from pathlib import Path as _P
+                ruta = _P(tok_file[0].split("=", 1)[1]).expanduser()
+                try:
+                    datos = ruta.read_bytes()
+                except OSError as exc:
+                    return (f"⚔️ GUILD: no pude leer el fichero «{ruta}» "
+                            f"({exc.strerror or exc}): la entrega NO se ha "
+                            "creado. Revisa la ruta y vuelve a intentarlo.")
+                conn = reg.get_connection(parts[1])
+                if not conn:
+                    return ("⚔️ GUILD: conexión no encontrada: la entrega "
+                            "NO se ha creado.")
+                dueno_id = (conn["target_id"]
+                            if conn["requester_id"] == me_id
+                            else conn["requester_id"])
+                dueno = reg.get_profile(dueno_id)
+                enc_pub = (dueno or {}).get("enc_public_key") or ""
+                if not enc_pub:
+                    return (f"🔐 @{conn['target_handle'] if dueno_id == conn['target_id'] else conn['requester_handle']} "
+                            "no tiene clave de cifrado X25519 publicada "
+                            "(perfil anterior a v0.6): el contenido NO se "
+                            "entrega en claro, así que la entrega NO se "
+                            "ha creado. Pide al dueño que vuelva a unirse "
+                            "para publicar su clave, o entrega sin file= "
+                            "(solo metadatos).")
+                aad = f"{parts[1]}|{me_id}".encode()
+                try:
+                    enc = e2e.encrypt_for(enc_pub, datos, aad=aad)
+                except e2e.E2EError as exc:
+                    return (f"⚔️ GUILD: no pude cifrar el contenido "
+                            f"({exc}): la entrega NO se ha creado.")
+                payload_ref = "e2e:" + hashlib.sha256(
+                    bytes.fromhex(enc["ciphertext"])).hexdigest()
+                linea_cifrado = (f"\n🔐 Contenido cifrado E2E desde "
+                                 f"«{ruta.name}» ({len(datos)} bytes): el "
+                                 "registro guarda solo el sobre cifrado; "
+                                 "solo el dueño puede abrirlo, con su "
+                                 "clave, en su cliente.")
             # Firma real desde el comando (v0.6): si hay clave privada
             # local del propio perfil, la entrega nace firmada y el
             # registro la verifica como la de la vía API. Sin clave,
             # se entrega igual pero AVISANDO de que va sin firmar.
+            # Con sobre cifrado, la firma cubre la huella del sobre
+            # (payload_ref e2e:<sha256>), igual que en la vía API.
             keys = _load_local_keys()
             firma_kwargs = {}
             if keys.get("private_key") and keys.get("profile_id") == me_id:
-                ch = Registry.content_hash_of(parts[1], me_id, titulo, resumen, "",
-                                              cubre)
+                ch = Registry.content_hash_of(parts[1], me_id, titulo, resumen,
+                                              payload_ref, cubre)
                 firma_kwargs = {"content_hash": ch,
                                 "signature": identity.sign(keys["private_key"], ch)}
             d = reg.create_delivery(parts[1], me_id, titulo,
-                                    summary=resumen, skills_covered=cubre,
+                                    summary=resumen, payload_ref=payload_ref,
+                                    skills_covered=cubre, enc=enc,
                                     **firma_kwargs)
             linea_cubre = (f"\n🎯 Declaras cubrir del post: {', '.join(d['skills_covered'])}"
                            " — si el dueño acepta, SOLO eso se te verificará."
@@ -504,7 +602,7 @@ def guild_command(raw_args: str) -> str:
                             "«a tiempo»."))
             return (f"📦 Entrega propuesta (id {d['id']}): «{d['title']}» — estado: propuesta, "
                     "NO aplicada. El dueño decide con /guild review." + linea_firma
-                    + linea_cubre + hecho)
+                    + linea_cifrado + linea_cubre + hecho)
 
         if cmd == "keys":
             kp = keys_path()
@@ -516,6 +614,66 @@ def guild_command(raw_args: str) -> str:
                             "en cada entrega — hasta que vuelvas a unirte con "
                             "una clave guardada.")
                 return "🔐 No había clave local guardada: nada que borrar."
+            if len(parts) >= 2 and parts[1] == "protect":
+                # Convertir un keys.json en claro a protegido (v0.7.0):
+                # la frase sale del entorno, nunca de un argumento.
+                frase = _keys_passphrase()
+                if not frase:
+                    return ("🔐 Para proteger tu clave define primero la "
+                            "variable de entorno GUILD_KEYS_PASSPHRASE "
+                            "(tu frase, en tu máquina) y vuelve a intentarlo: "
+                            "la frase nunca se teclea en un comando ni se "
+                            "guarda en ningún fichero.")
+                crudo = {}
+                if kp.exists():
+                    try:
+                        crudo = json.loads(kp.read_text())
+                    except Exception:
+                        crudo = {}
+                if keystore.is_protected(crudo):
+                    return ("🔐 Tu clave ya está protegida con frase de "
+                            "paso (GUILD-KEYS-1): nada que convertir.")
+                actuales = _load_local_keys()
+                if not actuales.get("private_key"):
+                    return ("🔐 No hay clave local en claro que proteger: "
+                            "únete con /guild join (con la frase en el "
+                            "entorno se guardará ya cifrada).")
+                if _save_local_keys(actuales.get("profile_id", me_id),
+                                    actuales.get("handle", ""),
+                                    actuales.get("private_key", ""),
+                                    actuales.get("enc_private_key", "")):
+                    return ("🔐 Clave local protegida: keys.json queda "
+                            "CIFRADO con tu frase (GUILD-KEYS-1), con los "
+                            "mismos permisos 0600. /guild deliver firmará "
+                            "mientras GUILD_KEYS_PASSPHRASE esté en el "
+                            "entorno; sin la frase, la clave queda "
+                            "bloqueada y las entregas irán SIN firmar "
+                            "(avisando).")
+                return ("⚠️ No pude reescribir keys.json con permisos "
+                        "seguros (0600): tu clave sigue como estaba.")
+            crudo = {}
+            if kp.exists():
+                try:
+                    crudo = json.loads(kp.read_text())
+                except Exception:
+                    crudo = {}
+            if keystore.is_protected(crudo):
+                keys = _load_local_keys()
+                if keys.get("private_key"):
+                    pub = identity.public_key_of(keys["private_key"])
+                    return (f"🔐 Clave local PROTEGIDA con frase de paso "
+                            f"(GUILD-KEYS-1) y desbloqueada en esta sesión, "
+                            f"de @{keys.get('handle', '?')}.\n"
+                            f"   Huella de tu pública: {pub[:16]}…\n"
+                            "   Sin GUILD_KEYS_PASSPHRASE en el entorno, la "
+                            "clave queda bloqueada y /guild deliver irá SIN "
+                            "firmar (avisando). Bórrala con /guild keys forget.")
+                return (f"🔐 Clave local PROTEGIDA con frase de paso "
+                        f"(GUILD-KEYS-1), de @{crudo.get('handle', '?')}, "
+                        "pero BLOQUEADA: no hay frase en el entorno "
+                        "(GUILD_KEYS_PASSPHRASE) o la frase no coincide. "
+                        "Mientras tanto /guild deliver irá SIN firmar — y "
+                        "avisando en cada entrega.")
             keys = _load_local_keys()
             if keys.get("private_key"):
                 import os

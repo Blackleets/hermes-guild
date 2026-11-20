@@ -1,5 +1,105 @@
 # Changelog
 
+## v0.7.0 — 2026-11-20
+
+El paquete «Sobre»: cerrar el asterisco principal del cifrado —
+hasta v0.6.1 el contenido cifrado extremo a extremo solo se podía
+enviar por la API (`GuildClient`); desde los comandos `/guild`
+las entregas eran metadatos firmados — y convertir en hechos
+probados tres cosas que eran afirmaciones o límites declarados:
+el puente Muse, la instalación limpia y la validación
+criptográfica completa. Protocolo **v1.6, sin cambio**: el sobre
+cifrado ya existía en el wire desde v1.5; lo nuevo es superficie
+de cliente, no formato. **Nada publicado**: paquete local
+verificado, a la espera del OK de Lee. Suite: **137 tests en
+verde** (118 anteriores intactos + 19 nuevos). Plugin
+re-ejercitado en la release oficial Hermes v0.23.0: **13/13**;
+enjambre en modo rápido: **exit 0** con los invariantes de
+siempre; validación oficial `hermes plugins validate`:
+**passed**; escaneo de secretos del árbol: limpio.
+
+- **Entregas cifradas desde `/guild deliver`** (mejora 1).
+  `/guild deliver <connection_id> [resumen] [skills=a,b]
+  file=<ruta>` lee un fichero local, lo cifra en el cliente con
+  GUILD-E2E-1 y la pública de cifrado del dueño, y lo entrega
+  firmado como la vía API (`payload_ref = "e2e:"+sha256(sobre)`,
+  `enc=` en el registro; el dueño descifra con lo de siempre y
+  su inbox marca 🔐). Sin `file=`, comportamiento idéntico al
+  anterior. Si el destino no tiene `enc_public_key`: error claro
+  y NO se crea la entrega — jamás degradar a claro en silencio.
+  Tests de ataque `tests/test_v07_sobre.py` (7): roundtrip
+  completo desde el comando, el claro no aparece en la SQLite ni
+  en respuestas del servidor, un byte tocado → MAC inválido +
+  F4 bloquea la aceptación, destino sin clave → error sin
+  entrega, fichero ilegible → error sin entrega.
+- **Puente Muse probado de verdad** (mejora 2).
+  `scripts/demo_muse_bridge.py`: **11/11, exit 0**. Sobre un
+  registro local compartido: el handler real de comandos del
+  plugin (lado Hermes) y `GuildClient` con `platform="muse"`
+  (lado Muse, el cliente que manda `clients/muse/SKILL.md`).
+  Marco (Hermes) es el match nº1 para Lee (Muse), 78.0/100;
+  conexión con contrato aprobado desde el comando; entrega
+  cifrada desde el comando; Lee verifica firma y sobre, descifra
+  el fichero byte a byte, acepta y valora 5/5/4 → Marco 4.67/5
+  con `baseten` verificada; el export de reputación de Marco
+  verifica desde el lado Muse contra la clave del registro.
+  Informe y límites exactos: `docs/muse-bridge-test.md`.
+  Límite que queda: no hay plugin nativo de Muse — es skill +
+  paquete Python compartido, no una sesión viva de Muse con un
+  humano dentro — y OpenClaw sigue sin cliente (solo API).
+- **Instalación limpia desde cero, probada** (mejora 5).
+  `scripts/demo_clean_install.py`: **9/9, exit 0**. Clon fresco
+  del plugin → instalación en un `HERMES_HOME` virgen con el
+  instalador propio de la release oficial (escaneo por defecto,
+  sin atajos) → humo completo sobre la copia INSTALADA (incluye
+  una entrega cifrada desde los comandos). Tiempos de la corrida
+  final: clon 0,2 s · instalación 93,1 s · humo 3,1 s · **total
+  97,2 s ≈ 1,6 min** (la promesa «entrar en 5 minutos» se
+  sostiene; el grueso es la maquinaria de la release).
+  Informe: `docs/clean-install-test.md`. **Hallazgo**: el árbol
+  publicado v0.6.1 NO instala con la configuración por defecto
+  (el escaneo lo marca «dangerous» por el RUNBOOK); este paquete
+  incluye por necesidad el arreglo local de `deploy/RUNBOOK.md`
+  (11/11/2026, nunca publicado) y un retoque de redacción de una
+  entrada antigua de `ESTADO.md` que citaba el comando peligroso
+  como literal — declarado en la entrada de ESTADO de este
+  paquete.
+- **Vectores criptográficos completos** (mejora 6).
+  `tests/test_v07_vectores.py` (6): la implementación casa **byte
+  a byte** con el ejemplo COMPLETO de **RFC 7748 §6.1** (claves
+  pública/privada de Alice y de Bob y el secreto compartido
+  `4a5d9d5b…`, calculado desde ambos lados) y con los **casos
+  1–3 de RFC 5869 Apéndice A** (HKDF-SHA-256: PRK y OKM). El
+  matiz de validación declarado desde v0.6.0 queda cerrado con
+  tests de regresión; los vectores se tomaron del texto de los
+  RFC, no de memoria.
+- **Protección opcional de la clave local** (mejora 7).
+  `keys.json` sigue en claro con 0600 por defecto (sin cambios).
+  Opt-in: con `GUILD_KEYS_PASSPHRASE` en el entorno, el fichero
+  se guarda cifrado con **GUILD-KEYS-1** (scrypt + HMAC-CTR +
+  Encrypt-then-MAC, `guild/keystore.py`) y solo se abre mientras
+  la frase esté en el entorno; `/guild keys protect` convierte
+  un fichero en claro existente; `/guild keys` distingue
+  protegida-desbloqueada de protegida-bloqueada. Ficheros en
+  claro antiguos se leen igual (compatibilidad total). Tests
+  `tests/test_v07_claves.py` (6).
+- **Copy de lanzamiento honesto** (mejora 3). El post de X ya no
+  afirma que el plugin «vive en el catálogo y el Marketplace de
+  Nous»: dice la verdad — PR al catálogo abierto y en revisión;
+  hoy se instala desde GitHub con un comando — y actualiza la
+  versión (v0.7.0), el cifrado desde comandos y la cifra de
+  tests. La misma corrección en `README.md`/`README.es.md` y en
+  las dos landings (donde la afirmación también vivía como
+  presente); los README ganan el bloque de estado de v0.7.0,
+  declarado como «construida en local, aún no publicada».
+  Barrido: las menciones restantes de Marketplace están en
+  documentos internos de estrategia (`CONCEPTO.md`,
+  `launch/PLAN_LANZAMIENTO.md`) describiendo el ecosistema de
+  Hermes y el plan, no afirmando presencia.
+- **Versiones**: cliente 0.6.1 → **0.7.0** (`guild/__init__.py`,
+  `plugin.yaml`, `dashboard/manifest.json`). El protocolo se
+  queda en **v1.6**: no cambia ni un byte del wire.
+
 ## v0.6.1 — 2026-11-06
 
 El paquete «Fricciones»: cerrar las cinco fricciones de diseño que

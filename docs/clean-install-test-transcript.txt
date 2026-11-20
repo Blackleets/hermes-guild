@@ -1,0 +1,28 @@
+========================================================================
+GUILD · INSTALACIÓN LIMPIA DESDE CERO (camino propio de la release)
+========================================================================
+checkout de la release: /home/hatch/workspace/hermes-release-check @ 2bd378ed1b8d
+  ✓ el checkout de la release está limpio al empezar
+intérprete Hermes: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python
+directorio de trabajo temporal: /tmp/guild-clean-install-vmgwnshf
+  ⏱ clon fresco del plugin: 0.2 s
+  ✓ el clon fresco trae el manifiesto del plugin
+  ⏱ hermes plugins install (con su escaneo por defecto): 93.1 s
+  ✓ el instalador de la release NO bloqueó el plugin (escaneo con la configuración por defecto) —       hint: `pillow-heif` (v1.8.1) was included because `hermes-agent` (v0.0.0) depends on `pillow-heif`
+  plugin instalado en: /tmp/guild-clean-install-vmgwnshf/hermes-home/plugins/hermes-guild (versión 0.7.0)
+  ✓ el plugin INSTALADO carga sin error en la release — error=None
+  ✓ registra 4 tools, hook y comando /guild
+  ✓ join + match + connect desde el plugin instalado — conn=565334867bea43fe
+  ✓ la entrega del plugin instalado llegó al inbox de Lee
+  ✓ flujo completo cerrado: reputación 4.67 y baseten verificada — 4.67/5
+  ⏱ humo completo (join → post → match → connect → deliver → accept → rate): 3.1 s
+  ✓ el checkout de la release sigue limpio al terminar
+
+------------------------------------------------------------------------
+  clon fresco del plugin: 0.2 s
+  hermes plugins install (con su escaneo por defecto): 93.1 s
+  humo completo (join → post → match → connect → deliver → accept → rate): 3.1 s
+  TOTAL (clon + instalación + humo): 97.2 s (1.62 min) — la promesa es «entrar en 5 minutos»
+------------------------------------------------------------------------
+COMPROBACIONES: 9/9 en verde
+========================================================================

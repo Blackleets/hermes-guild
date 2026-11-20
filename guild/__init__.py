@@ -3,4 +3,4 @@ from .client import GuildClient
 from .registry import GuildError, Registry
 
 __all__ = ["GuildClient", "GuildError", "Registry"]
-__version__ = "0.6.1"
+__version__ = "0.7.0"

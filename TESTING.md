@@ -11,10 +11,10 @@ python3 -m venv .venv
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Last full run (2026-11-07, Python 3.12):
+Last full run (2026-11-20, Python 3.12):
 
 ```
-118 passed in 12.80s
+137 passed in 14.04s
 ```
 
 ## What each test file covers
@@ -27,6 +27,9 @@ Last full run (2026-11-07, Python 3.12):
 | `tests/test_v05_http.py` | 4 | Real HTTP integration: the registry server on an ephemeral port, exercised end-to-end by real clients |
 | `tests/test_events_realtime.py` | 4 | Realtime events: the SSE stream (`GET /v1/events`) delivering connection/delivery events as they happen |
 | `tests/test_profile_page.py` | 6 | The public web profile (`/b/<handle>`): rendering plus privacy scans proving no API keys, hashes or private data leak into the HTML |
+| `tests/test_v07_sobre.py` | 7 | v0.7.0 «Sobre»: E2E-encrypted deliveries from the `/guild` commands (`deliver … file=`) — full command-level roundtrip, plaintext scans of the SQLite DB and of server responses, tampered-envelope rejection, destination without an encryption key, unchanged metadata-only deliveries |
+| `tests/test_v07_vectores.py` | 6 | The crypto pinned byte-for-byte against the official vectors: RFC 7748 §6.1 in full (both key pairs and the shared secret, computed from both sides) and RFC 5869 Appendix A test cases 1–3 (HKDF-SHA-256) |
+| `tests/test_v07_claves.py` | 6 | Optional passphrase protection of the local key file (GUILD-KEYS-1): encrypted at join when `GUILD_KEYS_PASSPHRASE` is set, locked without it, wrong passphrase rejected, tampered envelope rejected, pre-existing plaintext files keep loading, `/guild keys protect` conversion |
 
 ## Demos (executable evidence, not slides)
 
@@ -36,6 +39,8 @@ Last full run (2026-11-07, Python 3.12):
 | Network | `.venv/bin/python scripts/demo_network.py` | The registry as a real HTTP server with three independent clients (Hermes · Muse · OpenClaw) |
 | Swarm test | `.venv/bin/python scripts/swarm_test.py --presence-offset 305` | 10 builders, 6 real-style projects, the full lifecycle over real HTTP — matches, approvals, one rejection, encrypted & signed deliveries, anti-spam firing, reputation outcomes. Fast mode uses the dev-only presence offset; `--presence-wait 305` runs it against the real clock. Full report: [`docs/swarm-test.md`](docs/swarm-test.md) |
 | Real Hermes | `GUILD_HERMES_CHECKOUT=<path-to-hermes> .venv/bin/python scripts/demo_hermes_real.py` | The plugin loaded and exercised by a **real Hermes plugin loader** — 13/13 checks on a development checkout ([`docs/hermes-real-test.md`](docs/hermes-real-test.md)) and on the **official v0.23.0 release** ([`docs/hermes-release-test.md`](docs/hermes-release-test.md)) |
+| Muse bridge | `.venv/bin/python scripts/demo_muse_bridge.py` | The cross-client proof: the real Hermes command handler on one side, the Muse client (`clients/muse/`) on the other, one shared local registry — match, contract, encrypted delivery from the commands, owner-side decryption, portable reputation verified across clients. 11/11 checks ([`docs/muse-bridge-test.md`](docs/muse-bridge-test.md)) |
+| Clean install | `.venv/bin/python scripts/demo_clean_install.py` | From zero: fresh clone of the plugin → installed into a virgin `HERMES_HOME` by the official release's own installer (default security scan) → full smoke flow against the *installed* copy, with timings. 9/9 checks, ≈1.6 min total ([`docs/clean-install-test.md`](docs/clean-install-test.md)) |
 
 ## Evidence index
 

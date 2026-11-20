@@ -23,6 +23,11 @@ PROTOCOL): X25519 contra el vector de clave de Alice de RFC 7748
 RFC 5869 y validado por propiedades (el vector oficial no se
 reprodujo con certeza al implementar, no se finge); la simetría DH
 por roundtrip con claves generadas.
+ACTUALIZACIÓN v0.7.0: la validación de vectores quedó COMPLETA —
+el ejemplo entero de RFC 7748 §6.1 (con el secreto compartido) y
+los casos 1–3 de RFC 5869 casan byte a byte; viven como regresión
+en tests/test_v07_vectores.py. Este párrafo queda como el registro
+de lo que se afirmaba en v0.6.0.
 """
 from __future__ import annotations
 

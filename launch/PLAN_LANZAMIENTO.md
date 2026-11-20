@@ -79,20 +79,26 @@ queda sustituido. Estado exacto (detalle en `ESTADO.md`):
    cifras v0.6.1/118 tests; pesos de matching canónicos en la landing
    ES), escaneo de secretos limpio, árbol de 67 ficheros / 717 KB todo
    UTF-8, suite **118 passed**.
-2. **Repo público: BLOQUEADO** — la GitHub App devolvió
-   `403 Resource not accessible by integration` al crear
-   `Blackleets/hermes-guild`. Falta el gesto de Lee: crear el repo
-   vacío y público y añadirlo a la instalación de la App «Meta Muse
-   AI» (en su día pidió su código de seguridad). Tras eso: push por
-   snapshot, release **v0.6.1** (sin herramienta de releases en el
-   conector: click web) y topics.
-3. **PR al catálogo: PAQUETE LISTO** en
-   `~/workspace/guild-plugin-catalog-pr/` (YAML con el SHA por rellenar
-   tras el push + descripción completa con disclosure). Se abre en
-   cuanto exista el commit de la release.
+2. **Repo público: HECHO y VERIFICADO** — Lee creó
+   `Blackleets/hermes-guild` (público, vacío) y lo añadió a la App
+   («Selected 5 repositories»). Push por snapshot ejecutado el
+   07/11/2026 (67 ficheros): commit de la release v0.6.1
+   **`bb5e3fd0bb6328b3652d648ba7162500255218fb`** en `main`;
+   https://github.com/Blackleets/hermes-guild carga con el README.
+   Release **v0.6.1** y topics: pendientes de web (el conector no
+   expone herramientas de releases ni de topics).
+3. **PR al catálogo: RAMA LISTA, apertura pendiente de web** —
+   paquete completado con el SHA real; rama
+   `add-hermes-guild-plugin` en el fork
+   `Blackleets/hermes-agent-upstream` (head
+   `aecda1e962582dd05ce8a7492e22d29741ec8df4`) con 1 solo fichero,
+   `plugin-catalog/hermes-guild.yaml`. `create_pull_request` vía
+   conector devolvió `403 Resource not accessible by integration`
+   contra upstream; se abre desde la URL de compare (título y cuerpo
+   en `~/workspace/guild-plugin-catalog-pr/PR_DESCRIPTION.md`).
 4. **Post de X: FINAL en `launch/post_x.md`**, con enlace al repo y
-   comando de instalación; lo publica Lee. No publicar hasta que la
-   URL del repo cargue.
-5. **Landing (GitHub Pages): PENDIENTE** del repo; activación en
-   Settings → Pages con `landing/` como fuente (el conector no expone
-   API de Pages).
+   comando de instalación; lo publica Lee. La URL del repo ya carga
+   verificada.
+5. **Landing (GitHub Pages): PENDIENTE de click web** en el repo ya
+   existente; activación en Settings → Pages con `landing/` como
+   fuente (el conector no expone API de Pages).

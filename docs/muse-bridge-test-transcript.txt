@@ -1,0 +1,19 @@
+========================================================================
+GUILD · PRUEBA DEL PUENTE CLAUDE ↔ HERMES (superficies reales)
+========================================================================
+directorio de trabajo temporal: /tmp/guild-muse-bridge-r1u7shsd
+  ✓ Marco (Hermes) se unió con /guild join del plugin — ✅ Bienvenido a GUILD, @marco (hermes).
+  ✓ Lee (Muse) se unió con GuildClient, platform=muse — perfil 538d2934fc4a4c69
+  ✓ el matching cruza plataformas: Marco (hermes) es el nº1 para la necesidad de Lee (muse) — 78.0/100 · habilidades: cubre 1/1 pedidas: baseten; idioma compartido: es; sin valoraciones aún: reputación neutra de arranque; misma zona horaria: solape total para colaborar; sin reciprocidad declarada (no busca habilidades)
+  ✓ Marco aprobó la conexión desde /guild approve (con contrato aceptado)
+  ✓ Marco entregó con /guild deliver file= y el comando confirmó el cifrado E2E — 📦 Entrega propuesta (id 2a13969f49074f92): «Despliegue FASHN reproducible» — estado: propuesta, NO aplicada. El dueño decide con /guild review.
+  ✓ la entrega llegó al inbox de Lee marcada como cifrada
+  ✓ la firma Ed25519 de la entrega verifica desde el lado Muse, y el sobre es el firmado — {"exists": true, "signed": true, "valid": true, "envelope_ok": true}
+  ✓ Lee descifró el contenido en SU cliente y es byte a byte el fichero que Marco adjuntó
+  ✓ el texto en claro NO está en la base del registro
+  ✓ entrega aceptada y reputación de Marco tras la valoración cruzada (5,5,4) — 4.67/5 · verificadas: ['baseten']
+  ✓ el export de reputación de Marco verifica (firma válida y clave del registro contrastada) desde el lado Muse
+
+========================================================================
+COMPROBACIONES: 11/11 en verde
+========================================================================
