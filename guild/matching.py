@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from . import i18n
 from .taxonomy import canonical, expand_with_aliases
 
 W_SKILL, W_LANG, W_REP, W_TZ, W_RECIP = 50.0, 12.0, 20.0, 8.0, 10.0
@@ -63,8 +64,12 @@ def _utc_offset_hours(tz_name: str, when: datetime | None = None) -> float | Non
         return None
 
 
-def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
+def score_candidate(post: dict, seeker: dict, candidate: dict,
+                    lang: str | None = None) -> dict:
     reasons: list[str] = []
+
+    def _t(key, **kw):
+        return i18n.t(key, lang=lang, **kw)
 
     # ---- habilidades (con alias) -------------------------------------
     required_raw = post.get("required_skills") or []
@@ -76,12 +81,12 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
             if canon in off_map:
                 covered.append(orig_req)
                 if off_map[canon] != orig_req:
-                    alias_notes.append(
-                        f"«{off_map[canon]}» cuenta como «{orig_req}» (alias)")
+                    alias_notes.append(_t("match.alias_note",
+                                          offered=off_map[canon], required=orig_req))
         skill_pts = W_SKILL * (len(covered) / len(req_map))
         if covered:
-            reasons.append(f"habilidades: cubre {len(covered)}/{len(req_map)} pedidas: "
-                           + ", ".join(sorted(covered)))
+            reasons.append(_t("match.skills_cover", a=len(covered), b=len(req_map),
+                              lst=", ".join(sorted(covered))))
         # Sub-bonus verificado (v0.3): de lo cubierto, lo que además esté
         # verificado por entregas aceptadas suma hasta +5 DENTRO del
         # factor (el factor nunca supera sus 50).
@@ -93,16 +98,15 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
                         W_SKILL - skill_pts)
             if bonus > 0:
                 skill_pts += bonus
-                reasons.append(
-                    f"verificado por entregas aceptadas: {', '.join(v_covered)} "
-                    f"(+{bonus:g} dentro del factor habilidades)")
-        reasons.extend("alias aceptado: " + n for n in alias_notes)
+                reasons.append(_t("match.verified", lst=", ".join(v_covered),
+                                  bonus=f"{bonus:g}"))
+        reasons.extend(_t("match.alias_accepted", note=n) for n in alias_notes)
         missing = sorted(set(req_map.values()) - set(covered))
         if missing:
-            reasons.append("le falta: " + ", ".join(missing))
+            reasons.append(_t("match.missing", lst=", ".join(missing)))
     else:
         skill_pts = W_SKILL / 2
-        reasons.append("habilidades: la necesidad no pide ninguna concreta")
+        reasons.append(_t("match.skills_none"))
 
     # ---- idioma -------------------------------------------------------
     seeker_langs = set(seeker.get("languages") or [])
@@ -110,13 +114,13 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
     shared = sorted(seeker_langs & cand_langs)
     if shared:
         lang_pts = W_LANG
-        reasons.append("idioma compartido: " + ", ".join(shared))
+        reasons.append(_t("match.lang_shared", lst=", ".join(shared)))
     elif not seeker_langs or not cand_langs:
         lang_pts = W_LANG / 2
-        reasons.append("idioma sin especificar en uno de los perfiles (neutro)")
+        reasons.append(_t("match.lang_neutral"))
     else:
         lang_pts = 0.0
-        reasons.append("sin idioma compartido")
+        reasons.append(_t("match.lang_none"))
 
     # ---- reputación (media global dimensional) ------------------------
     count = int(candidate.get("ratings_count") or 0)
@@ -126,28 +130,29 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
         detail = candidate.get("reputation_detail") or {}
         desglose = ""
         if detail.get("useful") is not None:
-            desglose = (f" (útil {detail['useful']} · claro {detail['clear']} "
-                        f"· a tiempo {detail['on_time']})")
-        reasons.append(f"reputación {rep_score:.2f}/5 en {count} valoración(es){desglose}")
+            desglose = _t("match.rep_detail", useful=detail["useful"],
+                          clear=detail["clear"], on_time=detail["on_time"])
+        reasons.append(_t("match.rep", score=f"{rep_score:.2f}", count=count,
+                          detail=desglose))
     else:
         rep_pts = NEUTRAL_REP
-        reasons.append("sin valoraciones aún: reputación neutra de arranque")
+        reasons.append(_t("match.rep_none"))
 
     # ---- zona horaria ---------------------------------------------------
     off_s = _utc_offset_hours(seeker.get("timezone") or "")
     off_c = _utc_offset_hours(candidate.get("timezone") or "")
     if off_s is None or off_c is None:
         tz_pts = NEUTRAL_TZ
-        reasons.append("zona horaria sin especificar en uno de los perfiles (neutro)")
+        reasons.append(_t("match.tz_neutral"))
     else:
         delta = abs(off_s - off_c)
         tz_pts = W_TZ * max(0.0, 1.0 - delta / 12.0)
         if delta == 0:
-            reasons.append("misma zona horaria: solape total para colaborar")
+            reasons.append(_t("match.tz_same"))
         elif delta <= 3:
-            reasons.append(f"zona horaria cercana (Δ{delta:g}h): solape fácil")
+            reasons.append(_t("match.tz_near", delta=f"{delta:g}"))
         else:
-            reasons.append(f"zona horaria lejana (Δ{delta:g}h): habrá que coordinar horarios")
+            reasons.append(_t("match.tz_far", delta=f"{delta:g}"))
 
     # ---- reciprocidad ---------------------------------------------------
     cand_wants = expand_with_aliases(candidate.get("skills_wanted"))
@@ -156,14 +161,13 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
         mutual = sorted(set(cand_wants) & set(seeker_offers))
         recip_pts = W_RECIP * (len(mutual) / len(cand_wants))
         if mutual:
-            reasons.append("reciprocidad: busca "
-                           + ", ".join(sorted(cand_wants[m] for m in mutual))
-                           + " y quien pide lo ofrece — intercambio real")
+            reasons.append(_t("match.recip_yes",
+                              lst=", ".join(sorted(cand_wants[m] for m in mutual))))
         else:
-            reasons.append("sin reciprocidad: no busca nada que quien pide ofrezca")
+            reasons.append(_t("match.recip_no"))
     else:
         recip_pts = 0.0
-        reasons.append("sin reciprocidad declarada (no busca habilidades)")
+        reasons.append(_t("match.recip_undeclared"))
 
     total = round(skill_pts + lang_pts + rep_pts + tz_pts + recip_pts, 1)
     return {
@@ -179,7 +183,8 @@ def score_candidate(post: dict, seeker: dict, candidate: dict) -> dict:
     }
 
 
-def find_matches(registry, post_id: str, limit: int = 3) -> list[dict]:
+def find_matches(registry, post_id: str, limit: int = 3,
+                 lang: str | None = None) -> list[dict]:
     """Top-N candidatos para un post: excluye al autor, pausados,
     suspendidos y bloqueados en cualquier dirección."""
     post = registry.get_post(post_id)
@@ -196,7 +201,7 @@ def find_matches(registry, post_id: str, limit: int = 3) -> list[dict]:
             continue
         if registry.is_blocked_either_way(post["author_id"], cand["id"]):
             continue
-        scored.append(score_candidate(post, seeker, cand))
+        scored.append(score_candidate(post, seeker, cand, lang=lang))
     # Desempate por presencia (v0.4): misma puntuación → primero quien
     # está en línea. La puntuación NO cambia; solo el orden.
     presence_rank = {"online": 0, "recent": 1, "offline": 2}

@@ -347,7 +347,7 @@ def test_join_guarda_la_clave_local_con_0600(tmp_path, monkeypatch):
 def test_deliver_del_comando_firma_de_verdad(tmp_path, monkeypatch):
     commands, _salida, cid = _setup_comandos(tmp_path, monkeypatch)
     out = commands.guild_command(f'deliver {cid} "Truss" "resumen"')
-    assert "Firmada Ed25519" in out
+    assert "Ed25519-signed" in out
     from guild.paths import db_path
     reg = Registry(db_path())
     entregas = reg.list_deliveries(cid)
@@ -361,15 +361,15 @@ def test_deliver_sin_clave_local_avisa_no_calla(tmp_path, monkeypatch):
     from guild.paths import keys_path
     # El usuario borra su clave: el comando SIGUE funcionando…
     out_forget = commands.guild_command("keys forget")
-    assert "borrada" in out_forget
+    assert "Local key deleted" in out_forget
     assert not keys_path().exists()
     out = commands.guild_command(f'deliver {cid} "Truss" "resumen"')
     # …pero avisando en voz alta de que va SIN firmar. Nunca en silencio.
-    assert "SIN firmar" in out
+    assert "UNSIGNED" in out
     from guild.paths import db_path
     reg = Registry(db_path())
     entregas = reg.list_deliveries(cid)
     assert len(entregas) == 1 and not entregas[0]["signature"]
     reg.close()
     # Y /guild keys lo cuenta tal cual.
-    assert "Sin clave privada local" in commands.guild_command("keys")
+    assert "No local private key saved" in commands.guild_command("keys")

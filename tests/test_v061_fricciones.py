@@ -235,8 +235,8 @@ def test_f2_close_command(tmp_path, monkeypatch):
     post_id = re.search(r"\(id ([0-9a-f]+)\)", out).group(1)
     assert post_id in commands.guild_command("board")
     out = commands.guild_command(f"close {post_id}")
-    assert "cerrada" in out
-    assert "Tablón vacío" in commands.guild_command("board")
+    assert "closed" in out
+    assert "Empty board" in commands.guild_command("board")
 
 
 # ===================================================================== F3
@@ -308,7 +308,7 @@ def test_f3_reason_via_command(tmp_path, monkeypatch):
         regx.close()
     out = commands.guild_command(
         f"reject {conn['id']} no encaja con lo que pido ahora")
-    assert "Motivo" in out and "no encaja con lo que pido ahora" in out
+    assert "Reason" in out and "no encaja con lo que pido ahora" in out
     regx = Registry(db_path())
     try:
         guardada = regx.get_connection(conn["id"])

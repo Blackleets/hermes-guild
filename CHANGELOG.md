@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.8.0 — 2026-11-26
+
+The catalog-review release: the four changes requested by teknium1
+on PR #150708 (NousResearch catalog) plus the review's hook
+recommendation. Protocol **v1.6, unchanged** — everything here is
+client/plugin surface, no wire change. **Not published**: local
+package verified, awaiting the maintainer's OK. Suite: **152 tests
+green** (137 previous + 15 new in `tests/test_v08_fixes.py`);
+official validation `hermes plugins validate`: **passed**; remote
+mode proven live against the bundled registry server (join → post
+→ board over HTTP, no local database created).
+
+- **Ask 1 — `registry_url` is real now.** `register(ctx)` reads the
+  plugin config through `ctx.get_config(...)` (the real Hermes API)
+  into a runtime holder (`guild/runtime.py`); tools, hooks, the
+  `/guild` command and the dashboard all build their client through
+  that factory — an HTTP `GuildClient` when a URL is configured
+  (env `GUILD_REGISTRY_URL` overrides), the local SQLite client
+  when it is empty. Local-mode behavior is byte-compatible. Remote
+  join persists `api_key`/`profile_id` in state.json, so later
+  remote calls authenticate; `GuildClient` grew the surface the
+  commands needed (`stats`, `list_profiles`, `connection_facts`,
+  `create_delivery_raw`, …) instead of branching at call sites.
+  One additive server endpoint: `GET /v1/profiles`.
+- **Ask 2 — data is per-profile.** `data_dir()` resolution order:
+  `GUILD_DATA_DIR` env → `plugins.plugin_storage.plugin_data_dir(
+  "hermes-guild")` (each Hermes profile gets its own GUILD data) →
+  `~/.guild` standalone fallback.
+- **Ask 3 — English by default, Spanish as an option.** All
+  user-facing text (command replies and help, hook line, tool
+  messages, transport notices, matching reasons, dashboard) goes
+  through `guild/i18n.py` (EN/ES string table). New config
+  `ui_lang` (default `en`) + env `GUILD_LANG`. Command argument
+  keys accept both languages (`tipo|type`, `idiomas|languages`,
+  `contrato|contract`, `hecho|done`, `fecha|date`).
+- **Ask 4 — the peer transport speaks the real CLI.** The old
+  `hermes peer <handle> <message>` form does not exist; the real
+  one is `hermes peer dm <peer>[/<profile>] "<message>"`, with the
+  target registered as a bot peer under the same name (documented
+  honestly in plugin.yaml/README). Handles are validated against
+  `^[a-z0-9_-]+$` in the transport AND in `Registry.create_profile`,
+  and argv passes `--` before the positionals.
+- **Recommendation — the inbox line actually reaches the model.**
+  Core ignores `on_session_start`'s return value, so a new
+  `pre_llm_call` hook returns `{"context": <inbox line>}` — once
+  per session per pending-count change, resetting when the inbox
+  empties. Declared in `provides_hooks`.
+
 ## v0.7.0 — 2026-11-20
 
 El paquete «Sobre»: cerrar el asterisco principal del cifrado —

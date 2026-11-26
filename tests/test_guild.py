@@ -212,11 +212,11 @@ def test_commands_join_and_board(tmp_path, monkeypatch):
     sys.path.insert(0, str(ROOT))
     import commands
     out = commands.guild_command('join @lee "Lee Renteria" muse skills=python,baseten idiomas=es tz=Europe/Madrid')
-    assert "Bienvenido a GUILD" in out
+    assert "Welcome to GUILD" in out
     # v0.3: el post exige tipo= (cambio de spec, como el peso de matching
     # en v0.2); el test se actualiza al contrato nuevo.
     out = commands.guild_command('post "La Asistenta" "Desplegar FASHN en Baseten" skills=baseten tipo=experiencia')
-    assert "Necesidad publicada" in out
+    assert "Need published" in out
     out = commands.guild_command("board")
     assert "La Asistenta" in out
     out = commands.guild_command("")
@@ -329,7 +329,7 @@ def test_matching_timezone_bonus(reg):
     # Londres está a Δ1h de Madrid todo el año; UTC+0 NO es «sin zona».
     assert found["londres"]["breakdown"]["timezone"] == 7.3
     assert found["lejos"]["breakdown"]["timezone"] < 8.0
-    assert any("zona horaria" in r for r in found["cerca"]["reasons"])
+    assert any("timezone" in r for r in found["cerca"]["reasons"])
 
 
 def test_matching_reciprocity_bonus(reg):
@@ -341,7 +341,7 @@ def test_matching_reciprocity_bonus(reg):
     found = matching.find_matches(reg, post["id"], limit=3)
     assert found[0]["handle"] == "marco"
     assert found[0]["breakdown"]["reciprocity"] == 10.0
-    assert any("reciprocidad" in r for r in found[0]["reasons"])
+    assert any("reciprocity" in r for r in found[0]["reasons"])
 
 
 # ========================================================= v0.2: anti-spam
@@ -513,7 +513,7 @@ def test_knowledge_question_gets_hint_but_still_publishes(reg):
                            [], need_type="experiencia")
     # Aviso, NO bloqueo: el post existe y el aviso viene en la respuesta.
     assert post["status"] == "open"
-    assert post["self_help_hint"] and "tu propio agente" in post["self_help_hint"]
+    assert post["self_help_hint"] and "your own agent" in post["self_help_hint"]
     post2 = reg.create_post(lee["id"], "La Asistenta", "Desplegar FASHN en Baseten",
                             ["baseten"], need_type="experiencia")
     assert post2["self_help_hint"] is None
@@ -524,14 +524,14 @@ def test_commands_post_requires_tipo_and_shows_hint(tmp_path, monkeypatch):
     import commands
     commands.guild_command('join @lee "Lee Renteria" muse skills=python idiomas=es')
     out = commands.guild_command('post "X" "Tarea sin tipo" skills=python')
-    assert "Falta el tipo de necesidad" in out
+    assert "The need type is missing" in out
     out = commands.guild_command(
         'post "Duda" "¿Cómo se despliega en Baseten?" skills=baseten tipo=experiencia')
-    assert "Necesidad publicada" in out
-    assert "Experiencia en producción" in out
-    assert "tu propio agente" in out  # el aviso anti-ruido, visible
+    assert "Need published" in out
+    assert "Production experience" in out
+    assert "your own agent" in out  # el aviso anti-ruido, visible
     out = commands.guild_command("board")
-    assert "tipo: Experiencia en producción" in out
+    assert "type: Production experience" in out
 
 
 # ============================================ v0.3: habilidades verificadas
@@ -597,7 +597,7 @@ def test_matching_verified_subbonus_within_skills_factor(reg):
     found3 = {m["handle"]: m for m in matching.find_matches(reg, post3["id"], limit=5)}
     # cubre 1/2 (baseten, verificado) → 25 base + 2.5 sub-bonus = 27.5
     assert found3["marco"]["breakdown"]["skills"] == 27.5
-    assert any("verificado por entregas aceptadas" in r
+    assert any("verified by accepted deliveries" in r
                for r in found3["marco"]["reasons"])
     # Los pesos totales no cambian: el desglose sigue sumando el total.
     assert found3["marco"]["score"] == round(
@@ -702,12 +702,12 @@ def test_commands_export_and_verify_reputation(tmp_path, monkeypatch):
     import commands
     commands.guild_command('join @lee "Lee Renteria" muse skills=python idiomas=es')
     out = commands.guild_command("export-reputation")
-    assert "Reputación portable de @lee exportada" in out
-    ruta = out.split("exportada a ")[1].split("\n")[0].strip()
+    assert "Portable reputation of @lee exported" in out
+    ruta = out.split("exported to ")[1].split("\n")[0].strip()
     out = commands.guild_command(f"verify-reputation {ruta}")
-    assert "firma Ed25519 válida" in out
+    assert "valid Ed25519 signature" in out
     out = commands.guild_command("")
-    assert "Sin habilidades verificadas aún" in out
+    assert "No verified skills yet" in out
 
 
 # ==================================================== v0.4: presencia
@@ -865,9 +865,9 @@ def test_inbox_tool_and_hook_summary(tmp_path, monkeypatch):
     out = tools.guild_inbox({})
     assert '"connections": 1' in out
     line = hooks.on_session_start()
-    assert line == "📥 GUILD: 1 conexión espera tu decisión"
+    assert line == "📥 GUILD: 1 connection is waiting for your decision"
     out = commands.guild_command("inbox")
-    assert "Conexión por decidir" in out and "@marco" in out
+    assert "Connection to decide" in out and "@marco" in out
 
 
 # ===================================================== v0.4: contratos
@@ -978,7 +978,7 @@ def test_commands_connect_with_contract_and_inbox(tmp_path, monkeypatch):
     out = commands.guild_command(
         f'connect @marco "puedo ayudarte" contrato="Truss verificado" '
         f'hecho="healthcheck 200" fecha={_future()}')
-    assert "Contrato propuesto" in out
+    assert "Proposed contract" in out
     reg2 = Registry(_dbp())
     try:
         conns = reg2.list_connections(reg2.get_profile_by_handle("lee")["id"])
@@ -994,8 +994,8 @@ def test_commands_connect_with_contract_and_inbox(tmp_path, monkeypatch):
     state["profile_id"] = marco_id
     _sp().write_text(_j.dumps(state))
     out = commands.guild_command(f"approve {cid}")
-    assert "Contrato ACEPTADO" in out
-    assert "transporte" in out  # el aviso de canal salió (relay en el sandbox)
+    assert "Contract ACCEPTED" in out
+    assert "transport" in out  # el aviso de canal salió (relay en el sandbox)
 
 
 # ===================================================== v0.4: transporte
@@ -1023,7 +1023,7 @@ def test_peer_transport_detects_and_calls_fake_binary(tmp_path, monkeypatch):
     assert peer.available() is True
     res = peer.notify("marco", "canal abierto")
     assert res["delivered"] is True and res["transport"] == "peer"
-    assert "peer marco canal abierto" in log.read_text()
+    assert "peer dm -- marco" in log.read_text()
 
 
 def test_peer_transport_absent_without_binary(tmp_path, monkeypatch):
@@ -1047,7 +1047,7 @@ def test_notify_channel_open_degrades_to_relay(tmp_path, monkeypatch):
     log = _fake_hermes(tmp_path / "ok", monkeypatch)
     res = transport_mod.notify_channel_open(conn, "marco", setting="auto")
     assert res["transport"] == "peer" and res["fallback"] is False
-    assert "peer marco" in log.read_text()
+    assert "peer dm -- marco" in log.read_text()
 
 
 def test_notify_channel_open_logs_event_in_registry(reg):

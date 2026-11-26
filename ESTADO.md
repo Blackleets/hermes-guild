@@ -1,4 +1,50 @@
-# GUILD — Estado (20/11/2026, v0.7.0 «Sobre» — paquete local verificado, SIN publicar)
+# GUILD — Estado (26/11/2026, v0.8.0 «Revisión de catálogo» — paquete local verificado, SIN publicar)
+
+## v0.8.0 — los cuatro arreglos del revisor (26/11/2026)
+
+Respuesta a los dos CHANGES_REQUESTED de teknium1 en el PR de
+catálogo **#150708** (08/11 y 22/11). Todo implementado y probado
+en local; **nada commiteado ni publicado** — a la espera del OK de
+Lee para empujar la rama del plugin, repinear el PR y postear el
+comentario al revisor. Protocolo **v1.6, sin cambios**; la lógica
+de registro, cripto y matching no se ha tocado (las puntuaciones
+de los tests de matching son idénticas; solo cambió el idioma de
+las razones). Detalle completo: `FIX_REPORT_149016.md`.
+
+- **Ask 1 · `registry_url` funciona**: leído en `register(ctx)`
+  con `ctx.get_config` (API real verificada en el fuente de
+  Hermes) → `guild/runtime.py`; herramientas, hooks, `/guild` y
+  dashboard pasan por la factoría de cliente (HTTP si hay URL,
+  SQLite local si no; `GUILD_REGISTRY_URL` manda). El join remoto
+  persiste api_key/profile_id y las llamadas posteriores
+  autentican. Smoke test real contra `guild/server.py`: join →
+  post → board por HTTP **sin crear base local**.
+- **Ask 2 · datos por perfil**: `GUILD_DATA_DIR` →
+  `plugins.plugin_storage.plugin_data_dir("hermes-guild")` →
+  `~/.guild`.
+- **Ask 3 · inglés por defecto**: toda la superficie pasa por
+  `guild/i18n.py`; español con `ui_lang`/`GUILD_LANG=es`; las
+  claves de argumentos aceptan ambos idiomas.
+- **Ask 4 · transporte peer real**: la forma real es
+  `hermes peer dm <peer>` (el destino debe ser un bot peer
+  registrado con el mismo nombre; documentado sin adornos).
+  Handles validados `^[a-z0-9_-]+$` en transporte y registro;
+  `--` antes de los posicionales.
+- **Recomendación**: hook `pre_llm_call` que inyecta la línea del
+  inbox como contexto, una vez por sesión y cambio de conteo
+  (core ignora el retorno de `on_session_start`).
+- **Verificación**: suite **152/152** (137 anteriores + 15 nuevos
+  en `tests/test_v08_fixes.py`); `hermes plugins validate`:
+  **Validation passed** (único aviso: imports privados en un
+  script dev preexistente, `scripts/hermes_side_runner.py`, fuera
+  del runtime del plugin); smoke remoto OK (arriba).
+
+Residuales honestos: los mensajes de error internos de
+`guild/registry.py` siguen en español (capa de protocolo, no
+superficie de usuario; la excepción nueva de handle sí va en
+inglés); en modo HTTP, `connection_facts` no trae el detalle por
+entrega de `on_time` (el servidor no lo expone) y `get_profile`
+solo resuelve el perfil propio.
 
 ## Qué es esta versión
 
@@ -575,3 +621,5 @@ catálogo `d727689…` NO se tocan):
   - **Probado (verificación final del paquete, 20/11/2026):** suite completa **137 passed in 14.04s** (118 anteriores intactos + 19 nuevos: 7 de sobre, 6 de vectores, 6 de claves); `demo_hermes_real.py` contra la release oficial v0.23.0: **13/13, exit 0** (manifiesto leído 0.7.0); `demo_muse_bridge.py`: **11/11, exit 0**; `demo_clean_install.py`: **9/9, exit 0** (la copia instalada lee 0.7.0); `swarm_test.py --fast`: **exit 0**, invariantes cumplidos; demos local y de red: exit 0 (Marco 4.67/5); `hermes plugins validate` oficial sobre el árbol candidato: **«Validation passed»**; escaneo de secretos del árbol: **limpio**; sin ficheros de estado (keys.json/.db/.env) dentro del árbol.
   - **Límites que SIGUEN en pie tras «Sobre» (sin cambios, dichos claros):** no hay registro público desplegado ni usuarios reales — eso es el **Día L y lo decide Lee**; GUILD-E2E-1 y GUILD-KEYS-1 son construcciones propias honestas sobre primitivas estándar, **sin auditoría criptográfica externa**; sin secreto perfecto hacia adelante (quien robe la privada descifra el histórico); los metadatos (quién, cuándo, cuánto) son visibles para el registro por diseño; OpenClaw no tiene cliente; no hay plugin nativo de Muse; la instalación tarda ~90 s por la maquinaria de la release (medido, no garantizado en cualquier máquina).
   - **Pasos de publicación que quedan EN MANO DE LEE (no ejecutados):** (1) OK final al paquete; (2) push por snapshot del árbol candidato a `Blackleets/hermes-guild` (el repo de trabajo no es git: snapshot como en paquetes anteriores); (3) crear la release **v0.7.0** en la web del repo; (4) **re-pin del PR #150708** al commit de la v0.7.0 (el pin actual apunta a un commit anterior y el diff incluirá el arreglo del RUNBOOK — ver el hallazgo de la mejora 5); (5) publicar el post de X (`launch/post_x.md`, ya corregido) con el vídeo vigente; (6) opcional recomendado: re-correr `scripts/demo_clean_install.py` contra la URL pública tras el push como verificación post-publicación.
+
+- **20/11/2026 — PUBLICACIÓN de v0.7.0 «Sobre» (ejecutada con el OK de Lee):** (1) **Push por snapshot HECHO y verificado:** cabeza de `main` **`74fbf3b33ef05751db84826a4e400d255c2934b7`** (sobre `6e3c371…`, el commit web de Lee que subió `ci.yml` — ese pendiente web ya no existe: el workflow de CI está en `main`). Árbol: 84 ficheros, 872.218 bytes, todo UTF-8, sin `.venv`/bases/keys/estado/checkouts anidados/`.github` (mismo criterio que en v0.6.1). Checks de divergencia de la guía del conector: 74/74 rutas antes sincronizadas con blob remoto == blob de su base de sync, 10 rutas nuevas sin presencia remota previa, ninguna ruta solo-remota; tras el push, el árbol remoto es **byte a byte idéntico** al candidato local (84/84 blob SHAs). El README remoto muestra v0.7.0 y «137 tests passing» (su badge de release sigue en v0.6.1 hasta que exista la release nueva). Registro de sync actualizado (5 entradas). (2) **Release v0.7.0: NO creada — paso web de Lee.** El conector solo expone lectura de releases (`list_releases`, `get_latest_release`, `get_release_by_tag`); no hay creación. Notas listas para pegar en `launch/RELEASE_v070_NOTES.md` (tag `v0.7.0` sobre `74fbf3b…`, título «v0.7.0 «Sobre»»). (3) **Re-pin del PR #150708 HECHO y verificado:** `hermes-guild.yaml` actualizado (pin `74fbf3b…`, versión `0.7.0`, 137 tests) en el paquete local `~/workspace/guild-plugin-catalog-pr/` y en la rama `add-hermes-guild-plugin` del fork (nuevo commit **`a67fde504a54b9ec20f493732ae2e87395e023ad`**, vía snapshot desde `~/workspace/guild-catalog-stage/`); el blob remoto coincide con el local y el PR sigue mostrando **exactamente 1 fichero cambiado** (`plugin-catalog/hermes-guild.yaml`, +27). El cuerpo del PR se redactó en su día para v0.6.1: si se quiere refrescar, es edición web. (4) **Verificación post-publicación HECHA:** `scripts/demo_clean_install.py` corrido contra un clon fresco del repo PÚBLICO (clon ~2 s; el script reclona el árbol, instala con el instalador y el escaneo por defecto de la release oficial v0.23.0 y corre el humo sobre la copia instalada): **9/9, exit 0 — el escaneo NO bloqueó el plugin; total 89,9 s (instalación 84,0 s · humo 3,9 s)**. El muro «dangerous» de la v0.6.1 ha caído: GUILD v0.7.0 se instala. (5) **Landing pública actualizada:** https://blackleets.github.io/hermes-guild/ sirve ya el copy nuevo (la tarjeta de la 1ª ola dice que el PR de admisión está abierto y en revisión); la cadena «v0.7.0» del pie no aparece en el texto que extrae el lector web (probable corte en el footer), no se afirma más de lo visto. (6) **El post de X NO se ha publicado** (toque final de Lee en su cuenta). Tras esta anotación, el árbol local difiere del remoto solo en este ESTADO.md y en `launch/RELEASE_v070_NOTES.md` (ambos locales; viajarán en el próximo snapshot). El tag y la release v0.6.1, intactos.

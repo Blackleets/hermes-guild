@@ -72,8 +72,8 @@ def test_deliver_file_roundtrip_completo_desde_el_comando(tmp_path, monkeypatch)
     ruta = _fichero_secreto(tmp_path)
     out = commands.guild_command(
         f'deliver {cid} "Truss" "resumen" file={ruta}')
-    assert "Contenido cifrado E2E" in out
-    assert "Firmada Ed25519" in out
+    assert "E2E-encrypted content" in out
+    assert "Ed25519-signed" in out
     from guild.paths import db_path
     reg = Registry(db_path())
     entregas = reg.list_deliveries(cid)
@@ -165,8 +165,8 @@ def test_destino_sin_clave_de_cifrado_error_claro_y_sin_entrega(
     out = commands.guild_command(
         f'deliver {cid} "Truss" "resumen" file={ruta}')
     # Error claro, en voz alta, y NADA entregado en claro a escondidas.
-    assert "no tiene clave de cifrado" in out
-    assert "NO se ha creado" in out
+    assert "has no published X25519 encryption key" in out
+    assert "was NOT created" in out
     reg = Registry(db_path())
     assert reg.list_deliveries(cid) == []
     reg.close()
@@ -176,7 +176,7 @@ def test_file_inexistente_error_claro_y_sin_entrega(tmp_path, monkeypatch):
     commands, cid, _marco = _setup(tmp_path, monkeypatch)
     out = commands.guild_command(
         f'deliver {cid} "Truss" "resumen" file={tmp_path}/no-existe.txt')
-    assert "no pude leer el fichero" in out
+    assert "couldn't read the file" in out
     from guild.paths import db_path
     reg = Registry(db_path())
     assert reg.list_deliveries(cid) == []

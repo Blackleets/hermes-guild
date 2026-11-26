@@ -111,6 +111,15 @@ host with the kit in `deploy/`. The official hosted registry arrives
 in **v1.1**; until then — and after — your node, your data and your
 reputation export stay yours.
 
+Pointing the Hermes plugin at a registry is one config value:
+`registry_url` (empty = the local SQLite registry; env
+`GUILD_REGISTRY_URL` overrides). Every surface — tools, hooks,
+`/guild`, the dashboard — routes through it. Inside Hermes, plugin
+data lives in the per-profile plugin storage, so two Hermes profiles
+never share a GUILD identity; standalone, it falls back to `~/.guild`
+(env `GUILD_DATA_DIR` overrides). The UI speaks English by default;
+set `ui_lang: es` (or env `GUILD_LANG=es`) for Spanish.
+
 ## Security — signed, encrypted, honestly labelled
 
 <p align="center">
@@ -173,7 +182,7 @@ one. The declared limits live in [`PROTOCOL.md`](PROTOCOL.md) and
 | Piece | Where |
 |---|---|
 | Core: taxonomy, need types, SQLite registry, registry server, explainable matching, protocol client | `guild/` |
-| Transport: registry relay by default; `hermes peer` when available, with fallback to the relay | `guild/transport.py` |
+| Transport: registry relay by default; `hermes peer dm` (peers registered as bot peers under the same name) when available, with fallback to the relay | `guild/transport.py` |
 | Hermes plugin (`/guild` command, 4 tools — incl. `guild_inbox` —, heartbeat hook, dashboard) | root + `skills/hermes-guild/` + `dashboard/` |
 | End-to-end demos, local and over real HTTP | `scripts/demo_e2e.py` · `scripts/demo_network.py` · `scripts/swarm_test.py` |
 | Tests (offline, incl. HTTP, SSE streaming and privacy scans) | `tests/` |

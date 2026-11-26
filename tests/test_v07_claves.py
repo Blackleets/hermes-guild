@@ -47,7 +47,7 @@ def _join(tmp_path, monkeypatch, con_frase=False):
 
 def test_join_con_frase_guarda_cifrado_y_firma(tmp_path, monkeypatch):
     commands, salida = _join(tmp_path, monkeypatch, con_frase=True)
-    assert "CIFRADA con tu frase" in salida
+    assert "ENCRYPTED with your passphrase" in salida
     from guild.paths import keys_path
     kp = keys_path()
     assert stat.S_IMODE(kp.stat().st_mode) == 0o600
@@ -60,7 +60,7 @@ def test_join_con_frase_guarda_cifrado_y_firma(tmp_path, monkeypatch):
     assert cargadas["private_key"] not in crudo_texto
     assert cargadas["enc_private_key"] not in crudo_texto
     # Y el estado lo cuenta como protegida y desbloqueada.
-    assert "PROTEGIDA con frase de paso" in commands.guild_command("keys")
+    assert "PASSPHRASE-PROTECTED" in commands.guild_command("keys")
 
 
 def test_sin_frase_la_clave_protegida_queda_bloqueada(tmp_path, monkeypatch):
@@ -68,7 +68,7 @@ def test_sin_frase_la_clave_protegida_queda_bloqueada(tmp_path, monkeypatch):
     monkeypatch.delenv("GUILD_KEYS_PASSPHRASE")
     assert commands._load_local_keys() == {}
     estado = commands.guild_command("keys")
-    assert "BLOQUEADA" in estado
+    assert "LOCKED" in estado
 
 
 def test_frase_equivocada_no_abre(tmp_path, monkeypatch):
@@ -112,8 +112,8 @@ def test_keys_protect_convierte_y_sin_variable_se_niega(
     # Con variable: convierte, y la clave sigue cargando con la frase.
     monkeypatch.setenv("GUILD_KEYS_PASSPHRASE", FRASE)
     out = commands.guild_command("keys protect")
-    assert "queda CIFRADO" in out
+    assert "is now ENCRYPTED" in out
     assert json.loads(keys_path().read_text())["protected"] is True
     assert commands._load_local_keys()["private_key"]
     # Segunda vez: ya está protegida, lo dice y no rompe nada.
-    assert "ya está protegida" in commands.guild_command("keys protect")
+    assert "already passphrase-protected" in commands.guild_command("keys protect")

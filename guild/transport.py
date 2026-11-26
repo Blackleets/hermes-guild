@@ -1,38 +1,57 @@
-"""Transporte del canal GUILD — cómo viaja el aviso de «canal abierto».
+"""GUILD channel transport — how the "channel open" notice travels.
 
-El contenido de una colaboración son metadatos en el registro; lo que
-necesita transporte es el AVISO a la otra instalación («el dueño
-aprobó tu solicitud, el canal está abierto»). Dos implementaciones
-tras la misma interfaz:
+The content of a collaboration is metadata in the registry; what
+needs transport is the NOTICE to the other installation ("the owner
+approved your request, the channel is open"). Two implementations
+behind the same interface:
 
-- **RelayTransport** (por defecto): el relay del propio registro.
-  El aviso queda como evento auditable en el registro y la otra
-  parte lo ve en su inbox. Siempre disponible, es el suelo de la red.
-- **HermesPeerTransport**: si la instalación tiene Hermes con Bot
-  Mode (v0.21+), el aviso puede viajar por su mensajería nativa:
-  `hermes peer <handle> <mensaje>`. Se detecta el binario con
-  `shutil.which`; si no existe, o la llamada falla, **degrada al
-  relay sin romper el flujo** y el resultado lo registra.
+- **RelayTransport** (default): the registry's own relay. The notice
+  stays as an auditable event in the registry and the other side sees
+  it in their inbox. Always available; it is the network's floor.
+- **HermesPeerTransport**: when the installation runs Hermes with Bot
+  Mode, the notice can travel over its native peer messaging. The
+  REAL CLI form (verified against Hermes v0.23.0 source,
+  hermes_cli/subcommands/peer.py) is:
 
-Selección por configuración: `transport: auto|relay|peer`
-(`auto` = peer si el binario existe, relay si no).
+      hermes peer dm <peer>[/<profile>] "<message>"
 
-Honestidad de la implementación de referencia: la invocación de
-`hermes peer` se modela según la documentación de orquestación de
-Hermes y la cobertura de la v0.21; está probada con un doble del
-binario, pendiente de prueba contra un Hermes real con Bot Mode.
+  `dm` runs one synchronous turn in the remote gateway's canonical
+  "Bot Chat". The target is a peer NAME registered in that Hermes'
+  `bot_peers` config (`hermes peer add <name> --url … --key …`) — so
+  a GUILD @handle works as the target when the counterpart is
+  registered as a bot peer under the same handle. The binary is
+  detected with `shutil.which`; if it is missing, the target handle
+  is not a valid peer name, or the call fails, the transport
+  **degrades to the relay without breaking the flow** and the result
+  says so.
+
+Selection by configuration: `transport: auto|relay|peer`
+(`auto` = peer if the binary exists, relay otherwise).
+
+Safety of the invocation (v0.8, catalog review #150708 ask 4): the
+handle is validated against ^[a-z0-9_-]+$ (the registry enforces the
+same grammar at profile creation, guild/registry.py HANDLE_RE) and
+`--` is passed before the positional arguments, so neither the
+handle nor the message can be reinterpreted as a subcommand or a
+flag. (The previous form, `hermes peer <handle> <message>`, was not
+a real CLI form at all: `peer` only has add/list/remove/dm/run/
+status/stop subcommands, so a handle like "remove" would have
+selected one.) Tested with a fake-binary double that records argv.
 """
 from __future__ import annotations
 
 import shutil
 import subprocess
 
+from . import i18n
+from .registry import HANDLE_RE
+
 SETTINGS = ("auto", "relay", "peer")
 
 
 class RelayTransport:
-    """El relay del registro: el aviso queda en el registro (evento)
-    y en el inbox del destinatario. No necesita nada externo."""
+    """The registry relay: the notice stays in the registry (event)
+    and in the recipient's inbox. Needs nothing external."""
     name = "relay"
 
     def available(self) -> bool:
@@ -40,16 +59,15 @@ class RelayTransport:
 
     def notify(self, handle: str, message: str) -> dict:
         return {"transport": self.name, "delivered": True,
-                "detail": "aviso en el relay del registro (evento + inbox "
-                          "del destinatario)"}
+                "detail": i18n.t("transport.relay_detail")}
 
 
 class HermesPeerTransport:
-    """Mensajería nativa de Hermes (`hermes peer`) cuando existe."""
+    """Hermes native messaging (`hermes peer dm`) when it exists."""
     name = "peer"
 
     def __init__(self, binary: str | None = None):
-        # binary explícito para tests; si no, se detecta en el PATH.
+        # Explicit binary for tests; otherwise detected on PATH.
         self.binary = binary if binary is not None else shutil.which("hermes")
 
     def available(self) -> bool:
@@ -58,23 +76,31 @@ class HermesPeerTransport:
     def notify(self, handle: str, message: str) -> dict:
         if not self.binary:
             return {"transport": self.name, "delivered": False,
-                    "detail": "binario `hermes` no encontrado en el PATH"}
-        try:
-            proc = subprocess.run([self.binary, "peer", handle, message],
-                                  capture_output=True, text=True, timeout=15)
-        except Exception as exc:  # timeout, permisos, lo que sea
+                    "detail": i18n.t("transport.peer_no_binary")}
+        target = str(handle or "").strip().lstrip("@").lower()
+        if not HANDLE_RE.match(target):
+            # Never let an unvalidated handle near the command line:
+            # without this, a handle could select a real subcommand
+            # or be parsed as flags.
             return {"transport": self.name, "delivered": False,
-                    "detail": f"`hermes peer` no se pudo ejecutar: {exc}"}
+                    "detail": i18n.t("transport.peer_bad_handle", handle=handle)}
+        try:
+            proc = subprocess.run(
+                [self.binary, "peer", "dm", "--", target, message],
+                capture_output=True, text=True, timeout=15)
+        except Exception as exc:  # timeout, permissions, whatever
+            return {"transport": self.name, "delivered": False,
+                    "detail": i18n.t("transport.peer_exec_fail", exc=exc)}
         if proc.returncode != 0:
             return {"transport": self.name, "delivered": False,
-                    "detail": f"`hermes peer` salió con código {proc.returncode}: "
-                              f"{(proc.stderr or '').strip()[:200]}"}
+                    "detail": i18n.t("transport.peer_exit", code=proc.returncode,
+                                     err=(proc.stderr or "").strip()[:200])}
         return {"transport": self.name, "delivered": True,
-                "detail": f"aviso enviado con `hermes peer` a @{handle}"}
+                "detail": i18n.t("transport.peer_sent", handle=target)}
 
 
 def get_transport(setting: str = "auto"):
-    """La implementación que toca según la configuración."""
+    """The implementation the configuration selects."""
     setting = (setting or "auto").lower()
     if setting == "relay":
         return RelayTransport()
@@ -86,16 +112,15 @@ def get_transport(setting: str = "auto"):
 
 def notify_channel_open(connection: dict, requester_handle: str,
                         registry=None, setting: str = "auto") -> dict:
-    """Avisa al solicitante de que su canal está abierto.
+    """Tell the requester their channel is open.
 
-    Nunca lanza: si el transporte elegido falla (p. ej. `hermes peer`
-    devuelve error), degrada al relay y el resultado lo dice. Si se
-    pasa el registro, el aviso queda como evento auditable."""
-    message = (f"⚔️ GUILD: canal abierto — el dueño aprobó tu solicitud "
-               f"de conexión {connection['id']}"
-               + (f" (necesidad {connection['post_id']})"
-                  if connection.get("post_id") else "")
-               + ". A colaborar: las entregas se proponen, el dueño decide.")
+    Never raises: if the chosen transport fails (e.g. `hermes peer dm`
+    errors), it degrades to the relay and the result says so. When a
+    registry is passed, the notice is logged as an auditable event."""
+    post_part = (i18n.t("transport.channel_post_part", post_id=connection["post_id"])
+                 if connection.get("post_id") else "")
+    message = i18n.t("transport.channel_message", cid=connection["id"],
+                     post_part=post_part)
     transport = get_transport(setting)
     result = transport.notify(requester_handle, message)
     result = {**result, "fallback": False}
@@ -103,14 +128,16 @@ def notify_channel_open(connection: dict, requester_handle: str,
         relay_detail = result["detail"]
         result = RelayTransport().notify(requester_handle, message)
         result = {**result, "fallback": True,
-                  "detail": f"peer no disponible ({relay_detail}); "
+                  "detail": i18n.t("transport.fallback_wrap", detail=relay_detail)
                             + result["detail"]}
     if registry is not None:
         try:
             registry.log_event(
                 connection["requester_id"], "channel_notified",
-                f"conexión {connection['id']} · transporte {result['transport']}"
-                + (" · con degradación al relay" if result["fallback"] else ""))
+                i18n.t("transport.event_detail", cid=connection["id"],
+                       transport=result["transport"])
+                + (i18n.t("transport.event_fallback_suffix")
+                   if result["fallback"] else ""))
         except Exception:
-            pass  # el aviso jamás rompe el flujo por un fallo de log
+            pass  # the notice never breaks the flow over a log failure
     return result

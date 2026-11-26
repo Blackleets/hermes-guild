@@ -89,6 +89,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import time
@@ -101,6 +102,16 @@ from .needs import (DEFAULT_NEED_TYPE, NEED_TYPES, normalize_need_type,
                     self_help_hint)
 from .portable import EXPORT_FORMAT, sign_export
 from .taxonomy import canonical, normalize_all
+
+# Handle grammar (v0.8, catalog review #150708 ask 4): a handle is a
+# lowercase slug — letters, digits, '-' and '_'. The same grammar the
+# `hermes peer` CLI accepts for peer names, and for the same reason:
+# a handle flows into shell-level addressing (`hermes peer dm
+# <handle> …`), so words like "remove"/"list" must never be able to
+# pose as data in the wrong slot, and no handle may carry characters
+# that change the shape of a command line. Enforced at creation, the
+# single door every profile enters through.
+HANDLE_RE = re.compile(r"^[a-z0-9_-]+$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS profiles(
@@ -401,6 +412,12 @@ class Registry:
         handle = str(handle).strip().lstrip("@").lower()
         if not handle:
             raise GuildError("handle vacío")
+        if not HANDLE_RE.match(handle):
+            raise GuildError(
+                f"invalid handle @{handle}: use only lowercase letters, "
+                "digits, '-' or '_' (^[a-z0-9_-]+$) — the same grammar "
+                "as `hermes peer` names, because handles flow into "
+                "peer addressing")
         if self.get_profile_by_handle(handle):
             raise GuildError(f"el handle @{handle} ya existe")
         api_key = identity.generate_api_key()

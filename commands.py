@@ -1,10 +1,17 @@
-"""El comando /guild — las decisiones son del humano.
+"""The /guild command — decisions belong to the human.
 
-Unirse, publicar, conectar, aprobar, entregar, valorar y pausar pasan por
-este comando tecleado por la persona: ningún agente abre un canal ni
-acepta una entrega por su cuenta. Regla de oro de GUILD: el control
-siempre es del dueño.
-"""
+Joining, posting, connecting, approving, delivering, rating and
+pausing all go through this human-typed command: no agent opens a
+channel or accepts a delivery on its own. GUILD's golden rule: the
+owner is always in control.
+
+Since v0.8 the command talks to the registry exclusively through the
+runtime client factory (guild/runtime.py): the local SQLite registry
+by default, or the remote registry at the configured `registry_url`.
+Replies are in the UI language (guild/i18n.py): English by default,
+Spanish with ui_lang/GUILD_LANG=es. Command argument keys accept
+both languages (tipo|type, idiomas|languages, contrato|contract,
+hecho|done, fecha|date)."""
 from __future__ import annotations
 
 import hashlib
@@ -12,9 +19,9 @@ import json
 import shlex
 
 try:
-    from .guild import e2e, identity, keystore, matching, transport as _transport
-    from .guild.needs import NEED_TYPES, need_type_label
-    from .guild.paths import data_dir, db_path, keys_path, state_path
+    from .guild import e2e, i18n, identity, keystore, runtime
+    from .guild.needs import need_type_label, need_types
+    from .guild.paths import data_dir, keys_path, state_path
     from .guild.portable import verify_export
     from .guild.registry import GuildError, Registry
     from .guild.taxonomy import TAXONOMY
@@ -23,81 +30,40 @@ except ImportError:
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent))
-    from guild import e2e, identity, keystore, matching, transport as _transport
-    from guild.needs import NEED_TYPES, need_type_label
-    from guild.paths import data_dir, db_path, keys_path, state_path
+    from guild import e2e, i18n, identity, keystore, runtime
+    from guild.needs import need_type_label, need_types
+    from guild.paths import data_dir, keys_path, state_path
     from guild.portable import verify_export
     from guild.registry import GuildError, Registry
     from guild.taxonomy import TAXONOMY
     from hooks import inbox_summary_line
 
-HELP = (
-    "⚔️ GUILD — comandos:\n"
-    "  /guild — estado\n"
-    "  /guild inbox — tu bandeja: conexiones por decidir, entregas por revisar, matches nuevos\n"
-    "  /guild watch [segundos=30] [máx_eventos=20] — escucha eventos en vivo: conexiones, entregas y matches nuevos\n"
-    "  /guild join @handle \"Nombre\" plataforma skills=a,b idiomas=es,en tz=Europe/Madrid\n"
-    "  /guild post \"Proyecto\" \"tarea acotada\" skills=a,b tipo=experiencia [offer=reputacion|intercambio]\n"
-    "      tipo (obligatorio): experiencia|activo|revision|capacidad|local — lo que tu agente solo NO puede darse\n"
-    "  /guild board — tablón de necesidades abiertas\n"
-    "  /guild close <post_id> — cierra tu necesidad (deja de contar contra tu límite de abiertas)\n"
-    "  /guild matches <post_id> — top 3 candidatos con el porqué\n"
-    "  /guild connect @handle [post_id] \"mensaje\" [contrato=\"entregable\" hecho=\"definición de hecho\" fecha=YYYY-MM-DD]\n"
-    "      el contrato se propone al conectar y el dueño lo acepta al aprobar la conexión\n"
-    "  /guild approve <connection_id> · /guild reject <connection_id> [motivo…] — el motivo lo ve el solicitante\n"
-    "  /guild deliver <connection_id> \"título\" \"resumen\" [skills=a,b] [file=ruta] — firma con tu clave local si está guardada;\n"
-    "      skills= declara qué habilidades del post cubre la entrega: son las que se te verificarán si el dueño acepta\n"
-    "      file= adjunta el contenido de un fichero CIFRADO E2E para el dueño: se cifra en tu máquina con su clave\n"
-    "      pública y el registro guarda solo el sobre (si el dueño no tiene clave de cifrado, error claro: nunca va en claro)\n"
-    "  /guild keys — tu clave local de firma (estado y huella) · /guild keys forget — borrarla de esta máquina\n"
-    "      /guild keys protect — cifrarla con frase de paso (opt-in: la frase vive en la variable de entorno\n"
-    "      GUILD_KEYS_PASSPHRASE, nunca en un fichero; sin esa variable, keys.json va en claro con 0600, como siempre)\n"
-    "  /guild review <delivery_id> accept|return [notas]\n"
-    "  /guild rate @handle <útil 1-5> <claro 1-5> <a-tiempo 1-5> [connection_id]\n"
-    "  /guild export-reputation [ruta.json] — tu reputación portable, firmada por el registro\n"
-    "  /guild verify-reputation <ruta.json> [clave_publica_registro] — verificar un export ajeno\n"
-    "  /guild busy on|off — disponibilidad: ocupado (visible, pero avisado) · /guild pause on|off — pausa total\n"
-    "  /guild block @handle [motivo]\n"
-    "  /guild skills — taxonomía de habilidades"
-)
+# English by default; guild_command resolves the help text in the
+# CURRENT UI language on every call (see the end of guild_command).
+HELP = i18n.t("cmd.help", lang="en")
 
 
 def _transport_setting() -> str:
-    """Transporte del canal (v0.4): env GUILD_TRANSPORT o
-    config.json del directorio de datos; por defecto, auto."""
-    import os
-    env = os.environ.get("GUILD_TRANSPORT")
-    if env:
-        return env
-    try:
-        cfg_file = data_dir() / "config.json"
-        if cfg_file.exists():
-            return str(json.loads(cfg_file.read_text()).get("transport", "auto"))
-    except Exception:
-        pass
-    return "auto"
+    """Channel transport (v0.4→v0.8): resolved by guild/runtime.py
+    (env GUILD_TRANSPORT → data-dir config.json → plugin config →
+    auto). Kept as a wrapper for older imports."""
+    return runtime.transport_setting()
 
 
 def _load_state() -> dict:
-    sp = state_path()
-    if sp.exists():
-        try:
-            return json.loads(sp.read_text())
-        except Exception:
-            return {}
-    return {}
+    return runtime.load_state()
 
 
 def _save_state(state: dict):
     state_path().write_text(json.dumps(state, indent=2))
 
 
-# ------------------------------------------------- claves locales (v0.6)
-# La clave privada del usuario vive SOLO en su máquina, en keys.json,
-# escrita con os.open(..., 0o600): los permisos nacen con el fichero,
-# sin ventana en la que exista con permisos laxos. Si el sistema no
-# permite verificar que quedó en 0600, NO se guarda (se borra lo
-# escrito) y el comando lo dice — nunca en silencio.
+# ------------------------------------------------- local keys (v0.6)
+# The user's private key lives ONLY on their machine, in keys.json,
+# written with os.open(..., 0o600): permissions are born with the
+# file, with no window where it exists with lax permissions. If the
+# system cannot verify it ended up 0600, it is NOT saved (what was
+# written is deleted) and the command says so — never silently.
 
 def _write_secret_file(path, text: str) -> bool:
     import os
@@ -119,10 +85,10 @@ def _write_secret_file(path, text: str) -> bool:
 
 
 def _keys_passphrase() -> str:
-    """Frase de paso opcional de la clave local (v0.7.0): vive en
-    el entorno (GUILD_KEYS_PASSPHRASE), nunca en un fichero.
-    Sin variable, no hay frase y keys.json va en claro (0600),
-    exactamente como desde v0.6."""
+    """Optional passphrase for the local key (v0.7.0): it lives in the
+    environment (GUILD_KEYS_PASSPHRASE), never in a file. Without the
+    variable there is no phrase and keys.json is plaintext (0600),
+    exactly as since v0.6."""
     import os
     return os.environ.get("GUILD_KEYS_PASSPHRASE") or ""
 
@@ -134,9 +100,9 @@ def _save_local_keys(profile_id: str, handle: str,
              "enc_private_key": enc_private_key or ""}
     frase = _keys_passphrase()
     if frase:
-        # Opt-in: con frase en el entorno, el fichero se guarda
-        # CIFRADO (GUILD-KEYS-1, guild/keystore.py). El 0600 se
-        # mantiene igual: son dos capas, no una u otra.
+        # Opt-in: with a phrase in the environment, the file is saved
+        # ENCRYPTED (GUILD-KEYS-1, guild/keystore.py). The 0600 stays
+        # the same: two layers, not one or the other.
         datos = keystore.protect(datos, frase,
                                  profile_id=profile_id, handle=handle)
     try:
@@ -155,9 +121,9 @@ def _load_local_keys() -> dict:
         if not isinstance(data, dict):
             return {}
         if keystore.is_protected(data):
-            # Fichero protegido: sin la frase correcta en el
-            # entorno, la clave NO se carga ({} = «sin clave» para
-            # quien llama; el comando keys explica el porqué).
+            # Protected file: without the right phrase in the
+            # environment, the key is NOT loaded ({} = "no key" for
+            # the caller; the keys command explains why).
             frase = _keys_passphrase()
             if not frase:
                 return {}
@@ -178,181 +144,203 @@ def _kv(parts):
     return out
 
 
+def _pick(kv, *names):
+    """First present key among ES/EN aliases."""
+    for n in names:
+        if kv.get(n):
+            return kv[n]
+    return None
+
+
 def _csv(v):
     return [x.strip() for x in (v or "").split(",") if x.strip()]
 
 
 def guild_command(raw_args: str) -> str:
-    reg = Registry(db_path())
+    client = runtime.get_client()
     try:
         state = _load_state()
         me_id = state.get("profile_id")
+        if me_id:
+            # Give the client the local keys (when they are this
+            # profile's) so the API-path behaviors that need them —
+            # e.g. decrypt-before-accept on review — work from the
+            # command too. Signing in `deliver` reads keys.json
+            # itself, as always.
+            keys0 = _load_local_keys()
+            if keys0.get("profile_id") == me_id:
+                client.private_key = keys0.get("private_key") or None
+                client.enc_private_key = keys0.get("enc_private_key") or None
         try:
             parts = shlex.split(raw_args or "")
         except ValueError:
             parts = (raw_args or "").split()
         if not parts or parts[0] in ("status", "show"):
-            me = reg.get_profile(me_id) if me_id else None
-            stats = reg.stats()
+            me = client.me() if me_id else None
+            stats = client.stats()
             if not me:
-                return ("⚔️ GUILD: aún no estás en la red.\n"
-                        "Únete con: /guild join @tuhandle \"Tu nombre\" hermes skills=python,nextjs idiomas=es\n\n"
-                        f"Red ahora: {stats['profiles']} perfiles · {stats['posts_open']} necesidades abiertas")
+                return i18n.t("cmd.status_not_joined",
+                              profiles=stats["profiles"],
+                              posts_open=stats["posts_open"])
             det = me.get("reputation_detail") or {}
-            desglose = (f" · útil {det['useful']} · claro {det['clear']} · "
-                        f"a tiempo {det['on_time']}" if det.get("count") else "")
+            desglose = (i18n.t("cmd.status_detail", useful=det["useful"],
+                               clear=det["clear"], on_time=det["on_time"])
+                        if det.get("count") else "")
             verif = me.get("verified_skills") or []
-            linea_verif = ("\n🛡️ Verificadas por entregas aceptadas (no auto-declaradas): "
-                            + " · ".join(f"✓ {s}" for s in verif)
-                            if verif else
-                            "\n🛡️ Sin habilidades verificadas aún: se verifican al entregar "
-                            "y que el dueño acepte, no al declararlas.")
-            presencia = {"online": "🟢 en línea", "recent": "🕐 reciente",
-                         "offline": "⚪ sin conexión reciente"}.get(
+            linea_verif = (i18n.t("cmd.status_verified",
+                                  lst=" · ".join(f"✓ {s}" for s in verif))
+                           if verif else i18n.t("cmd.status_no_verified"))
+            presencia = {"online": i18n.t("cmd.presence_online"),
+                         "recent": i18n.t("cmd.presence_recent"),
+                         "offline": i18n.t("cmd.presence_offline")}.get(
                              me.get("presence"), me.get("presence", ""))
-            dispon = {"available": "disponible", "busy": "ocupado",
-                      "paused": "en pausa"}.get(me.get("availability"), "")
-            linea_inbox = inbox_summary_line(reg.inbox(me_id))
-            return (f"⚔️ GUILD — @{me['handle']} ({me['platform']}) · "
-                    f"reputación {me['reputation_score']}/5 ({me['ratings_count']} valoraciones)"
-                    f"{desglose}"
-                    f"{' · ⛔ suspendido' if me.get('suspended') else ''}"
-                    f"\nPresencia: {presencia} · disponibilidad: {dispon}"
-                    f"{linea_verif}\n"
-                    f"Red: {stats['profiles']} perfiles · {stats['posts_open']} necesidades · "
-                    f"{stats['connections_approved']} conexiones · {stats['deliveries_accepted']} entregas aceptadas"
-                    + (f"\n{linea_inbox} — míralo con /guild inbox" if linea_inbox else ""))
+            dispon = {"available": i18n.t("cmd.avail_available"),
+                      "busy": i18n.t("cmd.avail_busy"),
+                      "paused": i18n.t("cmd.avail_paused")}.get(
+                          me.get("availability"), "")
+            linea_inbox = inbox_summary_line(client.inbox())
+            return (i18n.t("cmd.status_line", handle=me["handle"],
+                           platform=me["platform"], score=me["reputation_score"],
+                           count=me["ratings_count"], detail=desglose,
+                           suspended=(i18n.t("cmd.status_suspended")
+                                      if me.get("suspended") else ""))
+                    + i18n.t("cmd.status_presence", presence=presencia, avail=dispon)
+                    + linea_verif
+                    + i18n.t("cmd.status_network", profiles=stats["profiles"],
+                             posts_open=stats["posts_open"],
+                             connections=stats["connections_approved"],
+                             deliveries=stats["deliveries_accepted"])
+                    + (i18n.t("cmd.status_inbox_suffix", line=linea_inbox)
+                       if linea_inbox else ""))
 
         cmd = parts[0].lower()
 
         if cmd == "skills":
-            lines = ["⚔️ Taxonomía GUILD:"]
+            lines = [i18n.t("cmd.skills_title")]
             for cat, skills in TAXONOMY.items():
                 lines.append(f"  {cat}: {', '.join(skills)}")
             return "\n".join(lines)
 
         if cmd == "join":
             if len(parts) < 4:
-                return 'Uso: /guild join @handle "Nombre" plataforma skills=a,b idiomas=es,en tz=Europe/Madrid'
+                return i18n.t("cmd.join_usage")
             kv = _kv(parts[4:])
-            prof = reg.create_profile(
-                handle=parts[1], display_name=parts[2], platform=parts[3],
-                skills_offered=_csv(kv.get("skills")), languages=_csv(kv.get("idiomas")),
+            prof = client.join(
+                parts[1], parts[2], parts[3],
+                skills_offered=_csv(_pick(kv, "skills")),
+                languages=_csv(_pick(kv, "idiomas", "languages", "langs")),
                 timezone=kv.get("tz", ""), bio=kv.get("bio", ""))
             _save_state({"profile_id": prof["id"], "handle": prof["handle"],
                          "api_key": prof["api_key"]})
-            reg.heartbeat(prof["id"])
+            client.heartbeat()
             claves_ok = _save_local_keys(prof["id"], prof["handle"],
                                          prof.get("private_key", ""),
                                          prof.get("enc_private_key", ""))
             if claves_ok and _keys_passphrase():
-                linea_clave = (
-                    "🔐 Tu clave privada quedó guardada SOLO en esta máquina "
-                    "(keys.json, permisos 0600) y CIFRADA con tu frase de "
-                    "paso (GUILD_KEYS_PASSPHRASE estaba en el entorno): "
-                    "/guild deliver firmará mientras la frase siga en el "
-                    "entorno; sin ella, la clave queda bloqueada y las "
-                    "entregas irán SIN firmar (avisando). Bórrala cuando "
-                    "quieras con /guild keys forget.\n")
+                linea_clave = i18n.t("cmd.join_key_enc")
+            elif claves_ok:
+                linea_clave = i18n.t("cmd.join_key_plain")
             else:
-                linea_clave = (
-                    "🔐 Tu clave privada quedó guardada SOLO en esta máquina "
-                    "(keys.json, permisos 0600): /guild deliver firmará de verdad. "
-                    "Bórrala cuando quieras con /guild keys forget.\n"
-                    if claves_ok else
-                    "⚠️ No pude guardar tu clave privada con permisos seguros "
-                    "(0600): NO la he guardado, y /guild deliver irá SIN firmar "
-                    "(avisando) hasta que exista una clave local.\n")
-            return (f"✅ Bienvenido a GUILD, @{prof['handle']} ({prof['platform']}).\n"
-                    f"Tu API key (guárdala, no se vuelve a mostrar): {prof['api_key']}\n"
-                    f"{linea_clave}"
-                    "Publica tu primera necesidad: /guild post \"Proyecto\" \"tarea acotada\" skills=python")
+                linea_clave = i18n.t("cmd.join_key_fail")
+            return i18n.t("cmd.join_welcome", handle=prof["handle"],
+                          platform=prof["platform"], api_key=prof["api_key"],
+                          key_line=linea_clave)
 
         if not me_id:
-            return "Primero únete: /guild join @handle \"Nombre\" plataforma skills=..."
+            return i18n.t("cmd.join_first")
 
         if cmd == "post":
             if len(parts) < 3:
-                return ('Uso: /guild post "Proyecto" "tarea acotada" skills=a,b '
-                        'tipo=experiencia|activo|revision|capacidad|local')
+                return i18n.t("cmd.post_usage")
             kv = _kv(parts[3:])
-            if "tipo" not in kv:
-                tipos = "\n".join(f"    · {k} — {v['label']}: {v['description']}"
-                                  for k, v in NEED_TYPES.items())
-                return ("Falta el tipo de necesidad (obligatorio). GUILD es para lo que "
-                        "tu propio agente NO puede darse solo; declara de qué tipo es:\n"
-                        + tipos +
-                        '\nEjemplo: /guild post "Proyecto" "tarea" skills=python tipo=experiencia')
-            post = reg.create_post(me_id, parts[1], parts[2], _csv(kv.get("skills")),
-                                   offer_type=kv.get("offer", "reputacion"),
-                                   need_type=kv["tipo"])
-            found = matching.find_matches(reg, post["id"])
-            lines = [f"📌 Necesidad publicada [{need_type_label(post['need_type'])}]: "
-                     f"{post['project']} — {post['task']} (id {post['id']})"]
+            tipo = _pick(kv, "tipo", "type")
+            if not tipo:
+                tipos = "\n".join(
+                    i18n.t("cmd.post_type_line", ntype=k, label=v["label"],
+                           description=v["description"])
+                    for k, v in need_types().items())
+                return i18n.t("cmd.post_missing_type", types=tipos)
+            post = client.post_need(parts[1], parts[2], _csv(kv.get("skills")),
+                                    offer_type=_pick(kv, "offer", "oferta")
+                                    or "reputacion",
+                                    need_type=tipo)
+            found = client.matches_for(post["id"])
+            lines = [i18n.t("cmd.post_published",
+                            label=need_type_label(post["need_type"]),
+                            project=post["project"], task=post["task"],
+                            id=post["id"])]
             if post.get("self_help_hint"):
-                lines.append(f"💡 Aviso GUILD: {post['self_help_hint']}")
+                lines.append(i18n.t("cmd.post_hint", hint=post["self_help_hint"]))
             if found:
-                lines.append("Candidatos:")
+                lines.append(i18n.t("cmd.post_candidates"))
                 for m in found:
-                    lines.append(f"  @{m['handle']} ({m['platform']}) — {m['score']}/100 · "
-                                 + "; ".join(m["reasons"]))
+                    lines.append(i18n.t("cmd.post_candidate", handle=m["handle"],
+                                        platform=m["platform"], score=m["score"],
+                                        reasons="; ".join(m["reasons"])))
             else:
-                lines.append("Aún no hay candidatos: la red crece con cada builder que entra.")
+                lines.append(i18n.t("cmd.post_no_candidates"))
             return "\n".join(lines)
 
         if cmd == "board":
-            posts = reg.list_posts()
+            posts = client.board()
             if not posts:
-                return "⚔️ Tablón vacío: sé el primero en publicar una necesidad."
+                return i18n.t("cmd.board_empty")
             _dot = {"online": "🟢", "recent": "🕐", "offline": "⚪"}
             return "\n".join(
-                [f"⚔️ Tablón GUILD ({len(posts)} abiertas):"] +
-                [f"  [{p['id']}] {_dot.get(p.get('author_presence'), '⚪')} @{p['author_handle']} · "
-                 f"{p['project']}: {p['task']} "
-                 f"(tipo: {need_type_label(p.get('need_type'))} · skills: "
-                 f"{', '.join(p['required_skills']) or '—'} · a cambio: {p['offer_type']})"
+                [i18n.t("cmd.board_title", n=len(posts))] +
+                [i18n.t("cmd.board_line", id=p["id"],
+                        dot=_dot.get(p.get("author_presence"), "⚪"),
+                        handle=p["author_handle"], project=p["project"],
+                        task=p["task"],
+                        label=need_type_label(p.get("need_type")),
+                        skills=", ".join(p["required_skills"]) or "—",
+                        offer=p["offer_type"])
                  for p in posts])
 
         if cmd == "inbox":
-            box = reg.inbox(me_id)
+            box = client.inbox()
             counts = box["counts"]
             if counts["total"] == 0:
-                return "📥 GUILD — bandeja vacía: nada espera tu decisión."
-            lines = ["📥 GUILD — tu bandeja:"]
+                return i18n.t("cmd.inbox_empty")
+            lines = [i18n.t("cmd.inbox_title")]
             for c in box["connections_pending"]:
-                lines.append(f"  🤝 Conexión por decidir [{c['id']}] — @{c['requester_handle']}"
-                             + (f" sobre tu necesidad {c['post_id']}" if c["post_id"] else "")
-                             + (f": «{c['message']}»" if c["message"] else ""))
+                lines.append(i18n.t(
+                    "cmd.inbox_conn", id=c["id"], handle=c["requester_handle"],
+                    post_part=(i18n.t("cmd.inbox_conn_post", post_id=c["post_id"])
+                               if c["post_id"] else ""),
+                    msg_part=(i18n.t("cmd.inbox_conn_msg", message=c["message"])
+                              if c["message"] else "")))
                 if c.get("contract"):
                     ct = c["contract"]
-                    lines.append(f"      📜 Contrato propuesto: entrega «{ct['deliverable']}»"
-                                 f" · hecho = {ct['done_criteria']}"
-                                 + (f" · fecha límite {ct['deadline']}" if ct["deadline"] else "")
-                                 + " — al aprobar la conexión, aceptas el contrato")
-                lines.append(f"      Decide: /guild approve {c['id']} · /guild reject {c['id']}")
+                    lines.append(i18n.t(
+                        "cmd.inbox_contract", deliverable=ct["deliverable"],
+                        done=ct["done_criteria"],
+                        deadline_part=(i18n.t("cmd.deadline_part",
+                                              deadline=ct["deadline"])
+                                       if ct["deadline"] else "")))
+                lines.append(i18n.t("cmd.inbox_decide_conn", id=c["id"]))
             for d in box["deliveries_pending"]:
                 hecho = ""
                 if d["on_time"] is True:
-                    hecho = " · ⏱ llegó dentro de la fecha del contrato"
+                    hecho = i18n.t("cmd.inbox_ontime_in")
                 elif d["on_time"] is False:
-                    hecho = " · ⏱ llegó FUERA de la fecha del contrato"
-                lines.append(f"  📦 Entrega por revisar [{d['id']}] — @{d['author_handle']}: "
-                             f"«{d['title']}»{hecho}"
-                             + (" · 🔐 contenido cifrado E2E (se descifra en tu cliente)"
-                                if d.get("encrypted") else ""))
-                lines.append(f"      Decide: /guild review {d['id']} accept|return [notas]")
+                    hecho = i18n.t("cmd.inbox_ontime_out")
+                lines.append(i18n.t(
+                    "cmd.inbox_delivery", id=d["id"], handle=d["author_handle"],
+                    title=d["title"], on_time=hecho,
+                    enc=(i18n.t("cmd.inbox_enc") if d.get("encrypted") else "")))
+                lines.append(i18n.t("cmd.inbox_decide_delivery", id=d["id"]))
             for m in box["new_matches"]:
-                lines.append(f"  🎯 Match nuevo para «{m['project']}»: @{m['handle']} "
-                             f"({m['platform']}) — {m['score']}/100 · "
-                             + "; ".join(m["reasons"][:2]))
-            # Abrir el inbox marca los matches como leídos; las
-            # decisiones pendientes permanecen hasta que decidas.
-            reg.mark_inbox_read(me_id)
+                lines.append(i18n.t("cmd.inbox_match", project=m["project"],
+                                    handle=m["handle"], platform=m["platform"],
+                                    score=m["score"],
+                                    reasons="; ".join(m["reasons"][:2])))
+            # Opening the inbox marks matches as read; pending
+            # decisions stay until you decide.
+            client.mark_inbox_read()
             return "\n".join(lines)
 
         if cmd == "watch":
-            import time as _time
-
             def _num(idx, defecto):
                 if len(parts) > idx:
                     try:
@@ -366,7 +354,7 @@ def guild_command(raw_args: str) -> str:
 
             def _handle(pid):
                 try:
-                    prof = reg.get_profile(pid)
+                    prof = client.get_profile(pid)
                     if prof:
                         return prof["handle"]
                 except Exception:
@@ -376,137 +364,140 @@ def guild_command(raw_args: str) -> str:
             def _linea(ev):
                 k = ev.get("kind")
                 if k == "connection_requested":
-                    return (f"🔔 @{_handle(ev.get('from_id'))} te pide conexión "
-                            f"({ev.get('connection_id')})")
+                    return i18n.t("cmd.watch_conn_req",
+                                  handle=_handle(ev.get("from_id")),
+                                  cid=ev.get("connection_id"))
                 if k == "connection_decided":
-                    verbo = "aceptada" if ev.get("decision") == "approved" else "rechazada"
-                    linea = (f"🔔 tu solicitud de conexión {ev.get('connection_id')} "
-                             f"fue {verbo}")
-                    if ev.get("decision") != "approved" and ev.get("reason"):
-                        linea += f" — motivo: {ev['reason']}"
-                    return linea
+                    verbo = i18n.t("cmd.watch_verb_approved"
+                                   if ev.get("decision") == "approved"
+                                   else "cmd.watch_verb_rejected")
+                    return i18n.t(
+                        "cmd.watch_conn_decided", cid=ev.get("connection_id"),
+                        verb=verbo,
+                        reason_part=(i18n.t("cmd.watch_reason_part",
+                                            reason=ev["reason"])
+                                     if ev.get("decision") != "approved"
+                                     and ev.get("reason") else ""))
                 if k == "delivery_proposed":
-                    return (f"🔔 nueva entrega propuesta para revisar "
-                            f"({ev.get('delivery_id')})")
+                    return i18n.t("cmd.watch_delivery_proposed",
+                                  did=ev.get("delivery_id"))
                 if k == "delivery_reviewed":
-                    verbo = "aceptada" if ev.get("decision") == "accepted" else "devuelta"
-                    return f"🔔 tu entrega {ev.get('delivery_id')} fue {verbo}"
+                    verbo = i18n.t("cmd.watch_verb_accepted"
+                                   if ev.get("decision") == "accepted"
+                                   else "cmd.watch_verb_returned")
+                    return i18n.t("cmd.watch_delivery_reviewed",
+                                  did=ev.get("delivery_id"), verb=verbo)
                 if k == "match_new":
-                    return (f"🔔 nuevo match para tu necesidad: "
-                            f"@{_handle(ev.get('candidate_id'))} · {ev.get('score')}/100")
+                    return i18n.t("cmd.watch_match_new",
+                                  handle=_handle(ev.get("candidate_id")),
+                                  score=ev.get("score"))
                 return None
 
-            lines = [f"👂 GUILD · escuchando eventos en vivo "
-                     f"(máx {segundos}s o {max_eventos} eventos)…"]
-            seen_pairs = set(reg.match_pairs(me_id))
-            cursor = 0
+            lines = [i18n.t("cmd.watch_listening", seconds=segundos,
+                            max=max_eventos)]
             n = 0
-            inicio = _time.monotonic()
-            while n < max_eventos and (_time.monotonic() - inicio) < segundos:
-                page = reg.events_for(me_id, after=cursor)
-                cursor = page["next_cursor"]
-                batch = list(page["events"])
-                current = reg.match_pairs(me_id)
-                for (post_id, candidate_id), score in current.items():
-                    if (post_id, candidate_id) in seen_pairs:
-                        continue
-                    seen_pairs.add((post_id, candidate_id))
-                    batch.append({"kind": "match_new", "post_id": post_id,
-                                  "candidate_id": candidate_id, "score": score})
-                if not batch:
-                    restante = segundos - (_time.monotonic() - inicio)
-                    if restante <= 0:
-                        break
-                    _time.sleep(min(0.25, restante))
+            for ev in client.watch_events(after=0, max_events=max_eventos,
+                                          timeout=segundos):
+                linea = _linea(ev)
+                if linea is None:
                     continue
-                for ev in batch:
-                    if n >= max_eventos:
-                        break
-                    linea = _linea(ev)
-                    if linea is None:
-                        continue
-                    lines.append(linea)
-                    n += 1
-            lines.append(f"👂 GUILD · fin de la escucha ({n} eventos).")
+                lines.append(linea)
+                n += 1
+            lines.append(i18n.t("cmd.watch_end", n=n))
             return "\n".join(lines)
 
         if cmd == "matches" and len(parts) == 2:
-            found = matching.find_matches(reg, parts[1])
+            found = client.matches_for(parts[1])
             if not found:
-                return "Sin candidatos para ese post (o el post no existe)."
-            return "\n".join([f"🎯 Top {len(found)} para {parts[1]}:"] +
-                             [f"  {i+1}. @{m['handle']} ({m['platform']}) — {m['score']}/100 "
-                              f"[skills {m['breakdown']['skills']} · idioma {m['breakdown']['language']} "
-                              f"· reputación {m['breakdown']['reputation']}] · " + "; ".join(m["reasons"])
-                              for i, m in enumerate(found)])
+                return i18n.t("cmd.matches_none")
+            return "\n".join(
+                [i18n.t("cmd.matches_title", n=len(found), post_id=parts[1])] +
+                [i18n.t("cmd.matches_line", i=i + 1, handle=m["handle"],
+                        platform=m["platform"], score=m["score"],
+                        skills=m["breakdown"]["skills"],
+                        language=m["breakdown"]["language"],
+                        reputation=m["breakdown"]["reputation"],
+                        reasons="; ".join(m["reasons"]))
+                 for i, m in enumerate(found)])
 
         if cmd == "connect" and len(parts) >= 2:
-            target = reg.get_profile_by_handle(parts[1])
+            target = client.get_profile_by_handle(parts[1])
             if not target:
-                return f"No existe @{parts[1].lstrip('@')} en la red."
+                return i18n.t("cmd.no_such_handle",
+                              handle=parts[1].lstrip("@"))
             kv = _kv(parts[2:])
             pos = [p for p in parts[2:] if "=" not in p]
-            post_id = pos[0] if pos and reg.get_post(pos[0]) else None
+            post_id = pos[0] if pos and client.get_post(pos[0]) else None
             msg = pos[-1] if pos and pos[-1] != post_id else ""
             contract = None
-            entregable = kv.get("contrato") or kv.get("entregable")
-            if entregable or kv.get("hecho") or kv.get("fecha"):
+            entregable = _pick(kv, "contrato", "contract", "entregable",
+                               "deliverable")
+            if entregable or _pick(kv, "hecho", "done", "criterio", "criteria") \
+                    or _pick(kv, "fecha", "date", "deadline"):
                 contract = {"deliverable": entregable or "",
-                            "done_criteria": kv.get("hecho") or kv.get("criterio") or "",
-                            "deadline": kv.get("fecha") or kv.get("deadline") or ""}
-            conn = reg.request_connection(me_id, target["id"],
-                                          post_id=post_id, message=msg,
-                                          contract=contract)
+                            "done_criteria": _pick(kv, "hecho", "done",
+                                                   "criterio", "criteria") or "",
+                            "deadline": _pick(kv, "fecha", "date", "deadline")
+                            or ""}
+            conn = client.connect(target["id"], post_id=post_id, message=msg,
+                                  contract=contract)
             extra = ""
             if contract:
-                extra = (f"\n📜 Contrato propuesto: entrega «{contract['deliverable']}»"
-                         f" · hecho = {contract['done_criteria']}"
-                         + (f" · fecha límite {contract['deadline']}"
-                            if contract["deadline"] else "")
-                         + ". Si aprueba, el contrato queda aceptado.")
-            return (f"🤝 Solicitud enviada a @{target['handle']} (id {conn['id']}, pendiente). "
-                    "Sin su aprobación no hay canal: así funciona GUILD." + extra)
+                extra = i18n.t(
+                    "cmd.connect_contract", deliverable=contract["deliverable"],
+                    done=contract["done_criteria"],
+                    deadline_part=(i18n.t("cmd.deadline_part",
+                                          deadline=contract["deadline"])
+                                   if contract["deadline"] else ""))
+            return i18n.t("cmd.connect_sent", handle=target["handle"],
+                          id=conn["id"], extra=extra)
 
         if cmd in ("approve", "reject") and len(parts) >= 2:
-            # Motivo del rechazo (v0.6.1, F3): todo lo que siga al id
-            # es el motivo que verá el solicitante. Aprobar no admite
-            # motivo (se ignora si viene).
+            # Rejection reason (v0.6.1, F3): everything after the id
+            # is the reason the requester will see. Approving takes no
+            # reason (ignored if given).
             motivo = " ".join(parts[2:]) if cmd == "reject" else ""
-            conn = reg.decide_connection(parts[1], approve=(cmd == "approve"),
-                                         reason=motivo)
+            conn = client.approve_connection(parts[1],
+                                             approve=(cmd == "approve"),
+                                             reason=motivo)
             if conn["status"] == "approved":
-                aviso = _transport.notify_channel_open(
-                    conn, conn["requester_handle"], registry=reg,
-                    setting=_transport_setting())
+                aviso = conn.get("channel_notice") or {}
                 extra = ""
                 if conn.get("contract"):
                     ct = conn["contract"]
-                    extra = (f"\n📜 Contrato ACEPTADO: entrega «{ct['deliverable']}»"
-                             f" · hecho = {ct['done_criteria']}"
-                             + (f" · fecha límite {ct['deadline']}" if ct["deadline"] else ""))
-                return (f"✅ Conexión {conn['id']} aprobada: canal abierto. A colaborar."
-                        f"{extra}\n📡 Aviso al otro agente por transporte "
-                        f"«{aviso['transport']}»{' (con degradación al relay)' if aviso.get('fallback') else ''}: "
-                        f"{aviso['detail']}")
-            linea_motivo = (f" Motivo (lo ve el solicitante): «{conn['rejection_reason']}»."
-                            if conn.get("rejection_reason") else "")
-            return f"🚫 Conexión {conn['id']} rechazada. Sin canal.{linea_motivo}"
+                    extra = i18n.t(
+                        "cmd.approve_contract", deliverable=ct["deliverable"],
+                        done=ct["done_criteria"],
+                        deadline_part=(i18n.t("cmd.deadline_part",
+                                              deadline=ct["deadline"])
+                                       if ct["deadline"] else ""))
+                return i18n.t(
+                    "cmd.approve_ok", id=conn["id"], extra=extra,
+                    transport=aviso.get("transport", ""),
+                    fallback_part=(i18n.t("cmd.approve_fallback_part")
+                                   if aviso.get("fallback") else ""),
+                    detail=aviso.get("detail", ""))
+            return i18n.t(
+                "cmd.reject_ok", id=conn["id"],
+                reason_part=(i18n.t("cmd.reject_reason_part",
+                                    reason=conn["rejection_reason"])
+                             if conn.get("rejection_reason") else ""))
 
         if cmd == "close" and len(parts) == 2:
-            # Cerrar una necesidad propia (v0.6.1, F2). Idempotente.
-            post = reg.close_post(parts[1], author_id=me_id)
-            estado = {"closed": "cerrada", "resolved": "resuelta"}.get(
-                post["status"], post["status"])
-            return (f"📌 Necesidad {post['id']} {estado}: «{post['project']} — "
-                    f"{post['task']}». Ya no cuenta contra tu límite de "
-                    "necesidades abiertas ni sale en el tablón.")
+            # Close an own need (v0.6.1, F2). Idempotent.
+            post = client.close_post(parts[1])
+            estado = i18n.t("cmd.close_closed" if post["status"] == "closed"
+                            else "cmd.close_resolved"
+                            if post["status"] == "resolved" else post["status"])
+            return i18n.t("cmd.close_done", id=post["id"], state=estado,
+                          project=post["project"], task=post["task"])
 
         if cmd == "deliver" and len(parts) >= 3:
             titulo = parts[2]
-            # Declaración de cobertura (v0.6.1, F1): un token
-            # skills=a,b entre los argumentos declara qué habilidades
-            # del post cubre la entrega; el primer token que no sea
-            # eso es el resumen, como siempre.
+            # Coverage declaration (v0.6.1, F1): a skills=a,b token
+            # among the arguments declares which of the post's skills
+            # the delivery covers; the first token that isn't one is
+            # the summary, as always.
             resto = parts[3:]
             tok_skills = [t for t in resto if t.startswith("skills=")]
             tok_file = [t for t in resto if t.startswith("file=")]
@@ -514,13 +505,13 @@ def guild_command(raw_args: str) -> str:
                      if not t.startswith("skills=") and not t.startswith("file=")]
             resumen = otros[0] if otros else ""
             cubre = _csv(tok_skills[0].split("=", 1)[1]) if tok_skills else None
-            # Contenido cifrado E2E desde el comando (v0.7.0, «Sobre»):
-            # un token file=<ruta> adjunta el contenido de un fichero
-            # local. Se lee AQUÍ, se cifra en esta máquina con la
-            # pública X25519 del dueño (la misma construcción
-            # GUILD-E2E-1 de la vía API) y al registro solo llega el
-            # sobre: el texto en claro jamás sale del cliente. Sin
-            # file=, la entrega es la de siempre (solo metadatos).
+            # E2E-encrypted content from the command (v0.7.0): a
+            # file=<path> token attaches a local file's content. It is
+            # read HERE and encrypted on this machine with the owner's
+            # X25519 public key (the same GUILD-E2E-1 construction as
+            # the API path); only the envelope reaches the registry —
+            # plaintext never leaves the client. Without file=, the
+            # delivery is the usual metadata-only one.
             enc = None
             payload_ref = ""
             linea_cifrado = ""
@@ -530,100 +521,77 @@ def guild_command(raw_args: str) -> str:
                 try:
                     datos = ruta.read_bytes()
                 except OSError as exc:
-                    return (f"⚔️ GUILD: no pude leer el fichero «{ruta}» "
-                            f"({exc.strerror or exc}): la entrega NO se ha "
-                            "creado. Revisa la ruta y vuelve a intentarlo.")
-                conn = reg.get_connection(parts[1])
+                    return i18n.t("cmd.deliver_file_unreadable", path=ruta,
+                                  err=exc.strerror or exc)
+                conn = client.get_connection(parts[1])
                 if not conn:
-                    return ("⚔️ GUILD: conexión no encontrada: la entrega "
-                            "NO se ha creado.")
+                    return i18n.t("cmd.deliver_conn_missing")
                 dueno_id = (conn["target_id"]
                             if conn["requester_id"] == me_id
                             else conn["requester_id"])
-                dueno = reg.get_profile(dueno_id)
+                dueno = client.profile_of(dueno_id, conn)
                 enc_pub = (dueno or {}).get("enc_public_key") or ""
                 if not enc_pub:
-                    return (f"🔐 @{conn['target_handle'] if dueno_id == conn['target_id'] else conn['requester_handle']} "
-                            "no tiene clave de cifrado X25519 publicada "
-                            "(perfil anterior a v0.6): el contenido NO se "
-                            "entrega en claro, así que la entrega NO se "
-                            "ha creado. Pide al dueño que vuelva a unirse "
-                            "para publicar su clave, o entrega sin file= "
-                            "(solo metadatos).")
+                    return i18n.t(
+                        "cmd.deliver_no_enc_key",
+                        handle=(conn["target_handle"]
+                                if dueno_id == conn["target_id"]
+                                else conn["requester_handle"]))
                 aad = f"{parts[1]}|{me_id}".encode()
                 try:
                     enc = e2e.encrypt_for(enc_pub, datos, aad=aad)
                 except e2e.E2EError as exc:
-                    return (f"⚔️ GUILD: no pude cifrar el contenido "
-                            f"({exc}): la entrega NO se ha creado.")
+                    return i18n.t("cmd.deliver_encrypt_fail", exc=exc)
                 payload_ref = "e2e:" + hashlib.sha256(
                     bytes.fromhex(enc["ciphertext"])).hexdigest()
-                linea_cifrado = (f"\n🔐 Contenido cifrado E2E desde "
-                                 f"«{ruta.name}» ({len(datos)} bytes): el "
-                                 "registro guarda solo el sobre cifrado; "
-                                 "solo el dueño puede abrirlo, con su "
-                                 "clave, en su cliente.")
-            # Firma real desde el comando (v0.6): si hay clave privada
-            # local del propio perfil, la entrega nace firmada y el
-            # registro la verifica como la de la vía API. Sin clave,
-            # se entrega igual pero AVISANDO de que va sin firmar.
-            # Con sobre cifrado, la firma cubre la huella del sobre
-            # (payload_ref e2e:<sha256>), igual que en la vía API.
+                linea_cifrado = i18n.t("cmd.deliver_enc_line", name=ruta.name,
+                                       n=len(datos))
+            # Real signing from the command (v0.6): if this profile's
+            # local private key exists, the delivery is born signed
+            # and the registry verifies it like the API path's. With
+            # no key, it is delivered anyway but SAYING it is unsigned.
+            # With an encrypted envelope, the signature covers the
+            # envelope's fingerprint (payload_ref e2e:<sha256>), same
+            # as the API path.
             keys = _load_local_keys()
-            firma_kwargs = {}
+            firma = {"content_hash": None, "signature": None}
             if keys.get("private_key") and keys.get("profile_id") == me_id:
                 ch = Registry.content_hash_of(parts[1], me_id, titulo, resumen,
                                               payload_ref, cubre)
-                firma_kwargs = {"content_hash": ch,
-                                "signature": identity.sign(keys["private_key"], ch)}
-            d = reg.create_delivery(parts[1], me_id, titulo,
-                                    summary=resumen, payload_ref=payload_ref,
-                                    skills_covered=cubre, enc=enc,
-                                    **firma_kwargs)
-            linea_cubre = (f"\n🎯 Declaras cubrir del post: {', '.join(d['skills_covered'])}"
-                           " — si el dueño acepta, SOLO eso se te verificará."
+                firma = {"content_hash": ch,
+                         "signature": identity.sign(keys["private_key"], ch)}
+            d = client.create_delivery_raw(
+                parts[1], titulo, summary=resumen, payload_ref=payload_ref,
+                skills_covered=cubre, enc=enc, **firma)
+            linea_cubre = (i18n.t("cmd.deliver_covers",
+                                  lst=", ".join(d["skills_covered"]))
                            if d.get("skills_covered") else "")
-            linea_firma = ("\n✍️ Firmada Ed25519 con tu clave local: firma "
-                           "verificada por el registro."
-                           if firma_kwargs else
-                           "\n⚠️ Entrega SIN firmar: no hay clave privada local "
-                           "de tu perfil (se guarda en keys.json, 0600, al "
-                           "unirte). El registro la acepta como propuesta, "
-                           "pero sin prueba criptográfica de autoría.")
+            linea_firma = (i18n.t("cmd.deliver_signed") if firma["signature"]
+                           else i18n.t("cmd.deliver_unsigned"))
             hecho = ""
-            facts = reg.connection_facts(parts[1])
+            facts = client.connection_facts(parts[1])
             if facts and facts.get("contract") and facts["contract"].get("deadline"):
-                hecho = (f"\n⏱ Dato del contrato: "
-                         + ("entregada dentro de la fecha límite "
-                            f"{facts['contract']['deadline']}."
-                            if d["on_time"] else
-                            "entregada FUERA de la fecha límite "
-                            f"{facts['contract']['deadline']} — quedará junto a la valoración "
-                            "«a tiempo»."))
-            return (f"📦 Entrega propuesta (id {d['id']}): «{d['title']}» — estado: propuesta, "
-                    "NO aplicada. El dueño decide con /guild review." + linea_firma
-                    + linea_cifrado + linea_cubre + hecho)
+                hecho = i18n.t(
+                    "cmd.deliver_fact_in" if d["on_time"] else "cmd.deliver_fact_out",
+                    deadline=facts["contract"]["deadline"])
+            return i18n.t("cmd.deliver_done", id=d["id"], title=d["title"],
+                          signed=linea_firma, enc=linea_cifrado,
+                          covers=linea_cubre, fact=hecho)
 
         if cmd == "keys":
             kp = keys_path()
             if len(parts) >= 2 and parts[1] == "forget":
                 if kp.exists():
                     kp.unlink()
-                    return ("🔐 Clave local borrada (keys.json): desde ahora "
-                            "/guild deliver irá SIN firmar — y avisando de ello "
-                            "en cada entrega — hasta que vuelvas a unirte con "
-                            "una clave guardada.")
-                return "🔐 No había clave local guardada: nada que borrar."
+                    return i18n.t("cmd.keys_forget_done")
+                return i18n.t("cmd.keys_forget_none")
             if len(parts) >= 2 and parts[1] == "protect":
-                # Convertir un keys.json en claro a protegido (v0.7.0):
-                # la frase sale del entorno, nunca de un argumento.
+                # Convert a plaintext keys.json into a protected one
+                # (v0.7.0): the phrase comes from the environment,
+                # never from an argument.
                 frase = _keys_passphrase()
                 if not frase:
-                    return ("🔐 Para proteger tu clave define primero la "
-                            "variable de entorno GUILD_KEYS_PASSPHRASE "
-                            "(tu frase, en tu máquina) y vuelve a intentarlo: "
-                            "la frase nunca se teclea en un comando ni se "
-                            "guarda en ningún fichero.")
+                    return i18n.t("cmd.keys_protect_need_env")
                 crudo = {}
                 if kp.exists():
                     try:
@@ -631,26 +599,16 @@ def guild_command(raw_args: str) -> str:
                     except Exception:
                         crudo = {}
                 if keystore.is_protected(crudo):
-                    return ("🔐 Tu clave ya está protegida con frase de "
-                            "paso (GUILD-KEYS-1): nada que convertir.")
+                    return i18n.t("cmd.keys_protect_already")
                 actuales = _load_local_keys()
                 if not actuales.get("private_key"):
-                    return ("🔐 No hay clave local en claro que proteger: "
-                            "únete con /guild join (con la frase en el "
-                            "entorno se guardará ya cifrada).")
+                    return i18n.t("cmd.keys_protect_none")
                 if _save_local_keys(actuales.get("profile_id", me_id),
                                     actuales.get("handle", ""),
                                     actuales.get("private_key", ""),
                                     actuales.get("enc_private_key", "")):
-                    return ("🔐 Clave local protegida: keys.json queda "
-                            "CIFRADO con tu frase (GUILD-KEYS-1), con los "
-                            "mismos permisos 0600. /guild deliver firmará "
-                            "mientras GUILD_KEYS_PASSPHRASE esté en el "
-                            "entorno; sin la frase, la clave queda "
-                            "bloqueada y las entregas irán SIN firmar "
-                            "(avisando).")
-                return ("⚠️ No pude reescribir keys.json con permisos "
-                        "seguros (0600): tu clave sigue como estaba.")
+                    return i18n.t("cmd.keys_protect_done")
+                return i18n.t("cmd.keys_protect_fail")
             crudo = {}
             if kp.exists():
                 try:
@@ -661,19 +619,10 @@ def guild_command(raw_args: str) -> str:
                 keys = _load_local_keys()
                 if keys.get("private_key"):
                     pub = identity.public_key_of(keys["private_key"])
-                    return (f"🔐 Clave local PROTEGIDA con frase de paso "
-                            f"(GUILD-KEYS-1) y desbloqueada en esta sesión, "
-                            f"de @{keys.get('handle', '?')}.\n"
-                            f"   Huella de tu pública: {pub[:16]}…\n"
-                            "   Sin GUILD_KEYS_PASSPHRASE en el entorno, la "
-                            "clave queda bloqueada y /guild deliver irá SIN "
-                            "firmar (avisando). Bórrala con /guild keys forget.")
-                return (f"🔐 Clave local PROTEGIDA con frase de paso "
-                        f"(GUILD-KEYS-1), de @{crudo.get('handle', '?')}, "
-                        "pero BLOQUEADA: no hay frase en el entorno "
-                        "(GUILD_KEYS_PASSPHRASE) o la frase no coincide. "
-                        "Mientras tanto /guild deliver irá SIN firmar — y "
-                        "avisando en cada entrega.")
+                    return i18n.t("cmd.keys_protected_unlocked",
+                                  handle=keys.get("handle", "?"), fp=pub[:16])
+                return i18n.t("cmd.keys_protected_locked",
+                              handle=crudo.get("handle", "?"))
             keys = _load_local_keys()
             if keys.get("private_key"):
                 import os
@@ -681,114 +630,101 @@ def guild_command(raw_args: str) -> str:
                 modo = (f"{_stat.S_IMODE(kp.stat().st_mode):04o}"
                         if os.name == "posix" else "—")
                 pub = identity.public_key_of(keys["private_key"])
-                return (f"🔐 Clave local guardada en keys.json (permisos {modo}), "
-                        f"de @{keys.get('handle', '?')}.\n"
-                        f"   Huella de tu pública: {pub[:16]}…\n"
-                        "   /guild deliver firma con ella. Bórrala con "
-                        "/guild keys forget.")
-            return ("🔐 Sin clave privada local guardada: /guild deliver "
-                    "entregará SIN firmar (y avisará en cada entrega). La "
-                    "clave se guarda automáticamente, con permisos 0600, "
-                    "al unirte con /guild join.")
+                return i18n.t("cmd.keys_saved", mode=modo,
+                              handle=keys.get("handle", "?"), fp=pub[:16])
+            return i18n.t("cmd.keys_none")
 
         if cmd == "review" and len(parts) >= 3:
             accept = parts[2].lower() in ("accept", "aceptar", "ok")
-            d = reg.decide_delivery(parts[1], accept,
-                                    owner_notes=" ".join(parts[3:]))
+            d = client.decide_delivery(parts[1], accept,
+                                       notes=" ".join(parts[3:]))
             if d["status"] == "accepted":
-                return f"✅ Entrega «{d['title']}» aceptada y aplicada."
-            return f"↩️ Entrega «{d['title']}» devuelta con notas. Nada aplicado."
+                return i18n.t("cmd.review_accepted", title=d["title"])
+            return i18n.t("cmd.review_returned", title=d["title"])
 
         if cmd == "rate" and len(parts) >= 5:
-            target = reg.get_profile_by_handle(parts[1])
+            target = client.get_profile_by_handle(parts[1])
             if not target:
-                return f"No existe @{parts[1].lstrip('@')}."
+                return i18n.t("cmd.no_such_handle",
+                              handle=parts[1].lstrip("@"))
             conn_id = parts[5] if len(parts) > 5 else None
-            prof = reg.add_rating(me_id, target["id"], int(parts[2]), int(parts[3]),
-                                  int(parts[4]), connection_id=conn_id)
+            prof = client.rate(target["id"], int(parts[2]), int(parts[3]),
+                               int(parts[4]), connection_id=conn_id)
             hecho = ""
             if conn_id:
-                facts = reg.connection_facts(conn_id)
+                facts = client.connection_facts(conn_id)
                 if facts and facts.get("contract"):
                     for fd in facts["deliveries"]:
                         if fd["on_time"] is not None:
-                            hecho = ("\n⏱ Dato antes de tu nota «a tiempo»: la entrega "
-                                     f"«{fd['title']}» llegó "
-                                     + ("DENTRO de la fecha del contrato "
-                                        f"({facts['contract']['deadline']})."
-                                        if fd["on_time"] else
-                                        "FUERA de la fecha del contrato "
-                                        f"({facts['contract']['deadline']})."))
+                            hecho = i18n.t(
+                                "cmd.rate_fact", title=fd["title"],
+                                when=i18n.t(
+                                    "cmd.rate_when_in" if fd["on_time"]
+                                    else "cmd.rate_when_out",
+                                    deadline=facts["contract"]["deadline"]))
                             break
-            return (f"⭐ Valoración registrada. @{target['handle']} queda con reputación "
-                    f"{prof['reputation_score']}/5 ({prof['ratings_count']} valoraciones)."
-                    + hecho)
+            return i18n.t("cmd.rate_done", handle=target["handle"],
+                          score=prof["reputation_score"],
+                          count=prof["ratings_count"], fact=hecho)
 
         if cmd == "block" and len(parts) >= 2:
-            target = reg.get_profile_by_handle(parts[1])
+            target = client.get_profile_by_handle(parts[1])
             if not target:
-                return f"No existe @{parts[1].lstrip('@')}."
-            reg.block(me_id, target["id"], reason=" ".join(parts[2:]))
-            return f"🛡️ @{target['handle']} bloqueado: no podrá conectar contigo ni tú con él."
+                return i18n.t("cmd.no_such_handle",
+                              handle=parts[1].lstrip("@"))
+            client.block(target["id"], reason=" ".join(parts[2:]))
+            return i18n.t("cmd.block_done", handle=target["handle"])
 
         if cmd == "pause" and len(parts) == 2:
-            paused = parts[1].lower() in ("on", "si", "sí", "true")
-            reg.set_paused(me_id, paused)
-            return ("⏸ GUILD en pausa: no apareces en matching ni llegan solicitudes."
-                    if paused else "▶️ GUILD activo de nuevo.")
+            paused = parts[1].lower() in ("on", "si", "sí", "true", "yes")
+            client.pause(paused)
+            return i18n.t("cmd.pause_on" if paused else "cmd.pause_off")
 
         if cmd == "busy" and len(parts) == 2:
-            busy = parts[1].lower() in ("on", "si", "sí", "true")
-            reg.set_availability(me_id, "busy" if busy else "available")
-            return ("⏳ Disponibilidad: ocupado. Sigues visible en la red, "
-                    "pero tu perfil avisa de que ahora no es buen momento."
-                    if busy else "✅ Disponibilidad: disponible de nuevo.")
+            busy = parts[1].lower() in ("on", "si", "sí", "true", "yes")
+            client.set_availability("busy" if busy else "available")
+            return i18n.t("cmd.busy_on" if busy else "cmd.busy_off")
 
         if cmd == "available" and len(parts) == 1:
-            reg.set_availability(me_id, "available")
-            return "✅ Disponibilidad: disponible."
+            client.set_availability("available")
+            return i18n.t("cmd.available")
 
         if cmd == "export-reputation":
-            me = reg.get_profile(me_id)
-            export = reg.export_reputation(me_id)
+            me = client.me()
+            export = client.export_reputation()
             dest = (parts[1] if len(parts) > 1
                     else str(data_dir() / f"reputation-{me['handle']}.json"))
             from pathlib import Path as _P
             _P(dest).write_text(json.dumps(export, indent=2, ensure_ascii=False))
             det = export["reputation"]
-            return (f"🪪 Reputación portable de @{me['handle']} exportada a {dest}\n"
-                    f"   {det['overall']}/5 (útil {det['useful']} · claro {det['clear']} · "
-                    f"a tiempo {det['on_time']}) · {export['collaborations']} colaboración(es) · "
-                    f"verificadas: {', '.join(export['verified_skills']) or '—'}\n"
-                    f"   Firmada por el registro (clave pública {export['registry_public_key'][:16]}…). "
-                    "Quien la reciba puede verificarla con /guild verify-reputation — "
-                    "contrastando esa clave contra la publicada en las stats del registro.")
+            return i18n.t(
+                "cmd.export_done", handle=me["handle"], dest=dest,
+                overall=det["overall"], useful=det["useful"], clear=det["clear"],
+                on_time=det["on_time"], collabs=export["collaborations"],
+                verified=", ".join(export["verified_skills"]) or "—",
+                fp=export["registry_public_key"][:16])
 
         if cmd == "verify-reputation" and len(parts) >= 2:
             from pathlib import Path as _P
             try:
                 export = json.loads(_P(parts[1]).read_text())
             except Exception as exc:
-                return f"⚔️ GUILD: no pude leer el export: {exc}"
+                return i18n.t("cmd.verify_unreadable", exc=exc)
             res = verify_export(export, trusted_registry_key=parts[2] if len(parts) > 2 else None)
             if res.get("error"):
-                return f"🪪 Verificación: ❌ {res['error']}"
+                return i18n.t("cmd.verify_error", error=res["error"])
             if not res["signature_valid"]:
-                return ("🪪 Verificación: ❌ la firma NO corresponde al contenido — "
-                        "el export fue manipulado o no lo firmó ese registro.")
+                return i18n.t("cmd.verify_bad_sig")
             if res["key_trusted"] is False:
-                return ("🪪 Verificación: ❌ la firma es válida pero la clave del registro "
-                        "NO coincide con la clave fiable que pasaste. No aceptes este export.")
-            nivel = ("clave del registro contrastada ✅" if res["key_trusted"]
-                     else "⚠️ firma internamente válida, pero clave del registro SIN "
-                          "contrastar (pasa la clave pública real como tercer argumento "
-                          "para una verificación fuerte)")
-            return (f"🪪 Verificación de @{res.get('handle')}: firma Ed25519 válida · {nivel}")
+                return i18n.t("cmd.verify_untrusted")
+            nivel = (i18n.t("cmd.verify_trusted") if res["key_trusted"]
+                     else i18n.t("cmd.verify_unchecked"))
+            return i18n.t("cmd.verify_ok", handle=res.get("handle"), level=nivel)
 
-        return HELP
+        return i18n.t("cmd.help")
     except GuildError as exc:
         return f"⚔️ GUILD: {exc}"
     except Exception as exc:
         return f"⚔️ GUILD command failed: {type(exc).__name__}: {exc}"
     finally:
-        reg.close()
+        client.close()

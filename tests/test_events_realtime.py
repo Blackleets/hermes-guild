@@ -167,7 +167,7 @@ def test_comando_watch(tmp_path, monkeypatch):
 
     out = commands.guild_command(
         'join @lee "Lee Renteria" muse skills=python idiomas=es tz=Europe/Madrid')
-    assert "Bienvenido a GUILD" in out
+    assert "Welcome to GUILD" in out
 
     reg2 = Registry(db_path())
     try:
@@ -191,6 +191,6 @@ def test_comando_watch(tmp_path, monkeypatch):
     out = commands.guild_command("watch 8 1")
     hilo.join(timeout=5)
     assert "🔔" in out
-    assert "pide conexión" in out
+    assert "asks you for a connection" in out
     assert "@marco" in out
-    assert out.strip().splitlines()[-1] == "👂 GUILD · fin de la escucha (1 eventos)."
+    assert out.strip().splitlines()[-1] == "👂 GUILD · done listening (1 events)."

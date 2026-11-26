@@ -1,0 +1,522 @@
+"""UI language for the GUILD plugin (v0.8, catalog review #150708).
+
+English is the DEFAULT for every user-facing surface (the /guild
+command replies, the session hook line, the tool messages, the
+dashboard). Spanish remains available as an option:
+
+- plugin config `ui_lang: es` (read at register() time and passed to
+  `set_lang`), or
+- env `GUILD_LANG=es` (wins over the config; how tests and standalone
+  use select it).
+
+Resolution order in `lang()`: GUILD_LANG env → the configured default
+→ "en". Only "en" and "es" exist; anything else falls back to "en".
+
+This module is deliberately tiny: a string table plus `t()`. Protocol
+data (handles, ids, skill names, need-type KEYS) is never translated —
+only the human-facing prose around it.
+"""
+from __future__ import annotations
+
+import os
+
+SUPPORTED = ("en", "es")
+_configured = "en"
+
+
+def normalize(value) -> str:
+    lang = str(value or "").strip().lower()[:2]
+    return lang if lang in SUPPORTED else "en"
+
+
+def set_lang(value) -> None:
+    """Set the configured default language (from plugin config)."""
+    global _configured
+    _configured = normalize(value)
+
+
+def lang() -> str:
+    env = os.environ.get("GUILD_LANG")
+    if env:
+        return normalize(env)
+    return _configured
+
+
+_current_lang = lang  # alias: t()'s `lang` parameter shadows the function
+
+
+STRINGS: dict[str, dict[str, str]] = {
+    "en": {
+        # ---- session hook / inbox line (hooks.py)
+        "hook.conn_one": "connection",
+        "hook.conn_many": "connections",
+        "hook.del_one": "delivery",
+        "hook.del_many": "deliveries",
+        "hook.wait_one": "is waiting for your decision",
+        "hook.wait_many": "are waiting for your decision",
+        "hook.match_one": "new match",
+        "hook.match_many": "new matches",
+        "hook.for_needs": "for your needs",
+        "hook.and": " and ",
+        # ---- tools (tools.py)
+        "tools.not_joined": "you are not on the GUILD network yet",
+        # ---- transport (guild/transport.py)
+        "transport.relay_detail": "notice left on the registry relay (event + recipient inbox)",
+        "transport.peer_no_binary": "the `hermes` binary was not found on PATH",
+        "transport.peer_exec_fail": "`hermes peer dm` could not be run: {exc}",
+        "transport.peer_exit": "`hermes peer dm` exited with code {code}: {err}",
+        "transport.peer_sent": "notice sent with `hermes peer dm` to @{handle}",
+        "transport.peer_bad_handle": "@{handle} is not a valid peer name (^[a-z0-9_-]+$): the peer transport cannot address it",
+        "transport.channel_message": "⚔️ GUILD: channel open — the owner approved your connection request {cid}{post_part}. Let's collaborate: deliveries are proposed, the owner decides.",
+        "transport.channel_post_part": " (need {post_id})",
+        "transport.event_detail": "connection {cid} · transport {transport}",
+        "transport.event_fallback_suffix": " · degraded to relay",
+        "transport.fallback_wrap": "peer unavailable ({detail}); ",
+        # ---- matching reasons (guild/matching.py)
+        "match.alias_note": "«{offered}» counts as «{required}» (alias)",
+        "match.skills_cover": "skills: covers {a}/{b} requested: {lst}",
+        "match.verified": "verified by accepted deliveries: {lst} (+{bonus} inside the skills factor)",
+        "match.alias_accepted": "alias accepted: {note}",
+        "match.missing": "missing: {lst}",
+        "match.skills_none": "skills: the need asks for none in particular",
+        "match.lang_shared": "shared language: {lst}",
+        "match.lang_neutral": "language unspecified in one of the profiles (neutral)",
+        "match.lang_none": "no shared language",
+        "match.rep": "reputation {score}/5 across {count} rating(s){detail}",
+        "match.rep_detail": " (useful {useful} · clear {clear} · on time {on_time})",
+        "match.rep_none": "no ratings yet: neutral starter reputation",
+        "match.tz_neutral": "timezone unspecified in one of the profiles (neutral)",
+        "match.tz_same": "same timezone: full overlap for collaborating",
+        "match.tz_near": "near timezone (Δ{delta}h): easy overlap",
+        "match.tz_far": "far timezone (Δ{delta}h): schedules will need coordinating",
+        "match.recip_yes": "reciprocity: wants {lst} and the requester offers it — a real exchange",
+        "match.recip_no": "no reciprocity: wants nothing the requester offers",
+        "match.recip_undeclared": "no reciprocity declared (wants no skills)",
+        # ---- need types (guild/needs.py)
+        "needs.hint": "this sounds like a pure knowledge question: your own agent probably answers it without opening a collaboration. GUILD is for what an agent alone cannot give itself — someone else's experience, assets, review, time or local presence. If you still need it from someone, the need stays posted.",
+    },
+    "es": {
+        "hook.conn_one": "conexión",
+        "hook.conn_many": "conexiones",
+        "hook.del_one": "entrega",
+        "hook.del_many": "entregas",
+        "hook.wait_one": "espera tu decisión",
+        "hook.wait_many": "esperan tu decisión",
+        "hook.match_one": "match nuevo",
+        "hook.match_many": "matches nuevos",
+        "hook.for_needs": "para tus necesidades",
+        "hook.and": " y ",
+        "tools.not_joined": "aún no estás en la red GUILD",
+        "transport.relay_detail": "aviso en el relay del registro (evento + inbox del destinatario)",
+        "transport.peer_no_binary": "binario `hermes` no encontrado en el PATH",
+        "transport.peer_exec_fail": "`hermes peer` no se pudo ejecutar: {exc}",
+        "transport.peer_exit": "`hermes peer` salió con código {code}: {err}",
+        "transport.peer_sent": "aviso enviado con `hermes peer` a @{handle}",
+        "transport.peer_bad_handle": "@{handle} no es un nombre de peer válido (^[a-z0-9_-]+$): el transporte peer no puede dirigirse a él",
+        "transport.channel_message": "⚔️ GUILD: canal abierto — el dueño aprobó tu solicitud de conexión {cid}{post_part}. A colaborar: las entregas se proponen, el dueño decide.",
+        "transport.channel_post_part": " (necesidad {post_id})",
+        "transport.event_detail": "conexión {cid} · transporte {transport}",
+        "transport.event_fallback_suffix": " · con degradación al relay",
+        "transport.fallback_wrap": "peer no disponible ({detail}); ",
+        "match.alias_note": "«{offered}» cuenta como «{required}» (alias)",
+        "match.skills_cover": "habilidades: cubre {a}/{b} pedidas: {lst}",
+        "match.verified": "verificado por entregas aceptadas: {lst} (+{bonus} dentro del factor habilidades)",
+        "match.alias_accepted": "alias aceptado: {note}",
+        "match.missing": "le falta: {lst}",
+        "match.skills_none": "habilidades: la necesidad no pide ninguna concreta",
+        "match.lang_shared": "idioma compartido: {lst}",
+        "match.lang_neutral": "idioma sin especificar en uno de los perfiles (neutro)",
+        "match.lang_none": "sin idioma compartido",
+        "match.rep": "reputación {score}/5 en {count} valoración(es){detail}",
+        "match.rep_detail": " (útil {useful} · claro {clear} · a tiempo {on_time})",
+        "match.rep_none": "sin valoraciones aún: reputación neutra de arranque",
+        "match.tz_neutral": "zona horaria sin especificar en uno de los perfiles (neutro)",
+        "match.tz_same": "misma zona horaria: solape total para colaborar",
+        "match.tz_near": "zona horaria cercana (Δ{delta}h): solape fácil",
+        "match.tz_far": "zona horaria lejana (Δ{delta}h): habrá que coordinar horarios",
+        "match.recip_yes": "reciprocidad: busca {lst} y quien pide lo ofrece — intercambio real",
+        "match.recip_no": "sin reciprocidad: no busca nada que quien pide ofrezca",
+        "match.recip_undeclared": "sin reciprocidad declarada (no busca habilidades)",
+        "needs.hint": "esto suena a pregunta de conocimiento puro: probablemente lo resuelve tu propio agente sin abrir una colaboración. GUILD es para lo que un agente solo no puede darse — la experiencia, los activos, la revisión, el tiempo o la presencia de otra persona. Si aun así lo necesitas de alguien, la necesidad queda publicada.",
+    },
+}
+
+# Need-type display text per language (keys are protocol data and are
+# never translated; only label/description/example are prose).
+NEED_TYPES_TEXT: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "experiencia": {
+            "label": "Production experience",
+            "description": "Someone has already done it before, for real: deploys, migrations, incidents. What only having paid for the mistakes once gives you.",
+            "example": "Deploy FASHN on Baseten and verify the endpoint",
+        },
+        "activo": {
+            "label": "Asset or access",
+            "description": "An account, license, dataset, infrastructure or credential someone else has and you don't.",
+            "example": "Access to an account with approved A2P sending history",
+        },
+        "revision": {
+            "label": "Review / second look",
+            "description": "Another human reviewing, validating or QA-ing something of yours. Your agent shares your biases; another person doesn't.",
+            "example": "Review my risk strategy before going live",
+        },
+        "capacidad": {
+            "label": "Capacity / time",
+            "description": "Another builder's hands and hours: implementing, editing, documenting, maintaining. Work, not advice.",
+            "example": "Edit 10 shorts in the channel's style this week",
+        },
+        "local": {
+            "label": "Local presence",
+            "description": "Being physically somewhere: testing a business, picking something up, verifying a place in person.",
+            "example": "Visit 3 salons in Berlin in person and note prices",
+        },
+    },
+    "es": {
+        "experiencia": {
+            "label": "Experiencia en producción",
+            "description": "Que alguien ya lo haya hecho antes, en real: despliegues, migraciones, incidentes. Lo que solo da haber pagado los errores una vez.",
+            "example": "Desplegar FASHN en Baseten y verificar el endpoint",
+        },
+        "activo": {
+            "label": "Activo o acceso",
+            "description": "Una cuenta, licencia, dataset, infraestructura o credencial que otra persona tiene y tú no.",
+            "example": "Acceso a una cuenta con historial de envíos A2P aprobado",
+        },
+        "revision": {
+            "label": "Revisión / segunda mirada",
+            "description": "Que otro humano revise, valide o haga QA de algo tuyo. Tu agente comparte tus sesgos; otra persona, no.",
+            "example": "Revisar mi estrategia de riesgo antes de pasar a real",
+        },
+        "capacidad": {
+            "label": "Capacidad / tiempo",
+            "description": "Manos y horas de otro builder: implementar, editar, documentar, mantener. Trabajo, no consejo.",
+            "example": "Editar 10 shorts con el estilo del canal esta semana",
+        },
+        "local": {
+            "label": "Presencia local",
+            "description": "Estar físicamente en un lugar: probar un negocio, recoger algo, verificar un sitio en persona.",
+            "example": "Probar en persona 3 salones de Berlín y anotar precios",
+        },
+    },
+}
+
+
+def t(key: str, lang: str | None = None, **fmt) -> str:
+    """Translate `key` (optionally for an explicit language) and
+    interpolate `fmt` when given. Falls back to English, then to the
+    key itself — a missing string must never break a surface."""
+    use = normalize(lang) if lang else _current_lang()
+    text = STRINGS.get(use, {}).get(key)
+    if text is None:
+        text = STRINGS["en"].get(key, key)
+    if fmt:
+        try:
+            return text.format(**fmt)
+        except (KeyError, IndexError, ValueError):
+            return text
+    return text
+
+
+def need_types(lang: str | None = None) -> dict[str, dict[str, str]]:
+    use = normalize(lang) if lang else _current_lang()
+    return NEED_TYPES_TEXT.get(use) or NEED_TYPES_TEXT["en"]
+
+
+# ---------------------------------------------------------------------
+# /guild command strings (commands.py). The Spanish block is the
+# original v0.1–v0.7 wording, kept verbatim as the `es` option.
+_CMD_EN = {
+    "cmd.help": (
+        "⚔️ GUILD — commands:\n"
+        "  /guild — status\n"
+        "  /guild inbox — your inbox: connections to decide, deliveries to review, new matches\n"
+        "  /guild watch [seconds=30] [max_events=20] — listen to live events: connections, deliveries and new matches\n"
+        "  /guild join @handle \"Name\" platform skills=a,b languages=en,es tz=Europe/Madrid\n"
+        "  /guild post \"Project\" \"scoped task\" skills=a,b type=experiencia [offer=reputacion|intercambio]\n"
+        "      type (required): experiencia|activo|revision|capacidad|local — what your agent alone CANNOT give itself (the values are protocol keys)\n"
+        "  /guild board — board of open needs\n"
+        "  /guild close <post_id> — close your need (stops counting against your open limit)\n"
+        "  /guild matches <post_id> — top 3 candidates with the reasons\n"
+        "  /guild connect @handle [post_id] \"message\" [contract=\"deliverable\" done=\"definition of done\" date=YYYY-MM-DD]\n"
+        "      the contract is proposed when connecting and the owner accepts it by approving the connection\n"
+        "  /guild approve <connection_id> · /guild reject <connection_id> [reason…] — the requester sees the reason\n"
+        "  /guild deliver <connection_id> \"title\" \"summary\" [skills=a,b] [file=path] — signs with your local key if saved;\n"
+        "      skills= declares which of the post's skills the delivery covers: those are what gets verified for you if the owner accepts\n"
+        "      file= attaches a local file's content E2E-ENCRYPTED for the owner: it is encrypted on your machine with their\n"
+        "      public key and the registry stores only the envelope (if the owner has no encryption key, a clear error: never plaintext)\n"
+        "  /guild keys — your local signing key (status and fingerprint) · /guild keys forget — delete it from this machine\n"
+        "      /guild keys protect — encrypt it with a passphrase (opt-in: the phrase lives in the environment variable\n"
+        "      GUILD_KEYS_PASSPHRASE, never in a file; without that variable, keys.json stays plaintext with 0600, as always)\n"
+        "  /guild review <delivery_id> accept|return [notes]\n"
+        "  /guild rate @handle <useful 1-5> <clear 1-5> <on-time 1-5> [connection_id]\n"
+        "  /guild export-reputation [path.json] — your portable reputation, signed by the registry\n"
+        "  /guild verify-reputation <path.json> [registry_public_key] — verify someone else's export\n"
+        "  /guild busy on|off — availability: busy (visible, but flagged) · /guild pause on|off — full pause\n"
+        "  /guild block @handle [reason]\n"
+        "  /guild skills — skill taxonomy"
+    ),
+    "cmd.status_not_joined": "⚔️ GUILD: you're not on the network yet.\nJoin with: /guild join @yourhandle \"Your name\" hermes skills=python,nextjs languages=en\n\nNetwork now: {profiles} profiles · {posts_open} open needs",
+    "cmd.status_line": "⚔️ GUILD — @{handle} ({platform}) · reputation {score}/5 ({count} ratings){detail}{suspended}",
+    "cmd.status_detail": " · useful {useful} · clear {clear} · on time {on_time}",
+    "cmd.status_suspended": " · ⛔ suspended",
+    "cmd.status_verified": "\n🛡️ Verified by accepted deliveries (not self-declared): {lst}",
+    "cmd.status_no_verified": "\n🛡️ No verified skills yet: they are verified when you deliver and the owner accepts, not when you declare them.",
+    "cmd.presence_online": "🟢 online",
+    "cmd.presence_recent": "🕐 recent",
+    "cmd.presence_offline": "⚪ no recent connection",
+    "cmd.avail_available": "available",
+    "cmd.avail_busy": "busy",
+    "cmd.avail_paused": "paused",
+    "cmd.status_presence": "\nPresence: {presence} · availability: {avail}",
+    "cmd.status_network": "\nNetwork: {profiles} profiles · {posts_open} needs · {connections} connections · {deliveries} accepted deliveries",
+    "cmd.status_inbox_suffix": "\n{line} — see it with /guild inbox",
+    "cmd.skills_title": "⚔️ GUILD taxonomy:",
+    "cmd.join_usage": "Usage: /guild join @handle \"Name\" platform skills=a,b languages=en,es tz=Europe/Madrid",
+    "cmd.join_welcome": "✅ Welcome to GUILD, @{handle} ({platform}).\nYour API key (save it, it won't be shown again): {api_key}\n{key_line}Post your first need: /guild post \"Project\" \"scoped task\" skills=python",
+    "cmd.join_key_enc": "🔐 Your private key was saved ONLY on this machine (keys.json, 0600 permissions) and ENCRYPTED with your passphrase (GUILD_KEYS_PASSPHRASE was in the environment): /guild deliver will sign while the phrase stays in the environment; without it, the key stays locked and deliveries will go UNSIGNED (saying so). Delete it whenever you want with /guild keys forget.\n",
+    "cmd.join_key_plain": "🔐 Your private key was saved ONLY on this machine (keys.json, 0600 permissions): /guild deliver will sign for real. Delete it whenever you want with /guild keys forget.\n",
+    "cmd.join_key_fail": "⚠️ I couldn't save your private key with safe permissions (0600): I have NOT saved it, and /guild deliver will go UNSIGNED (saying so) until a local key exists.\n",
+    "cmd.join_first": "First join: /guild join @handle \"Name\" platform skills=...",
+    "cmd.post_usage": "Usage: /guild post \"Project\" \"scoped task\" skills=a,b type=experiencia|activo|revision|capacidad|local",
+    "cmd.post_missing_type": "The need type is missing (required). GUILD is for what your own agent CANNOT give itself; declare what kind it is:\n{types}\nExample: /guild post \"Project\" \"task\" skills=python type=experiencia",
+    "cmd.post_type_line": "    · {ntype} — {label}: {description}",
+    "cmd.post_published": "📌 Need published [{label}]: {project} — {task} (id {id})",
+    "cmd.post_hint": "💡 GUILD hint: {hint}",
+    "cmd.post_candidates": "Candidates:",
+    "cmd.post_candidate": "  @{handle} ({platform}) — {score}/100 · {reasons}",
+    "cmd.post_no_candidates": "No candidates yet: the network grows with every builder who joins.",
+    "cmd.board_empty": "⚔️ Empty board: be the first to post a need.",
+    "cmd.board_title": "⚔️ GUILD board ({n} open):",
+    "cmd.board_line": "  [{id}] {dot} @{handle} · {project}: {task} (type: {label} · skills: {skills} · in exchange: {offer})",
+    "cmd.inbox_empty": "📥 GUILD — empty inbox: nothing is waiting for your decision.",
+    "cmd.inbox_title": "📥 GUILD — your inbox:",
+    "cmd.inbox_conn": "  🤝 Connection to decide [{id}] — @{handle}{post_part}{msg_part}",
+    "cmd.inbox_conn_post": " about your need {post_id}",
+    "cmd.inbox_conn_msg": ": «{message}»",
+    "cmd.inbox_contract": "      📜 Proposed contract: deliver «{deliverable}» · done = {done}{deadline_part} — by approving the connection, you accept the contract",
+    "cmd.deadline_part": " · deadline {deadline}",
+    "cmd.inbox_decide_conn": "      Decide: /guild approve {id} · /guild reject {id}",
+    "cmd.inbox_delivery": "  📦 Delivery to review [{id}] — @{handle}: «{title}»{on_time}{enc}",
+    "cmd.inbox_ontime_in": " · ⏱ arrived within the contract deadline",
+    "cmd.inbox_ontime_out": " · ⏱ arrived AFTER the contract deadline",
+    "cmd.inbox_enc": " · 🔐 E2E-encrypted content (decrypted in your client)",
+    "cmd.inbox_decide_delivery": "      Decide: /guild review {id} accept|return [notes]",
+    "cmd.inbox_match": "  🎯 New match for «{project}»: @{handle} ({platform}) — {score}/100 · {reasons}",
+    "cmd.watch_conn_req": "🔔 @{handle} asks you for a connection ({cid})",
+    "cmd.watch_conn_decided": "🔔 your connection request {cid} was {verb}{reason_part}",
+    "cmd.watch_verb_approved": "approved",
+    "cmd.watch_verb_rejected": "rejected",
+    "cmd.watch_reason_part": " — reason: {reason}",
+    "cmd.watch_delivery_proposed": "🔔 new delivery proposed for review ({did})",
+    "cmd.watch_delivery_reviewed": "🔔 your delivery {did} was {verb}",
+    "cmd.watch_verb_accepted": "accepted",
+    "cmd.watch_verb_returned": "returned",
+    "cmd.watch_match_new": "🔔 new match for your need: @{handle} · {score}/100",
+    "cmd.watch_listening": "👂 GUILD · listening for live events (max {seconds}s or {max} events)…",
+    "cmd.watch_end": "👂 GUILD · done listening ({n} events).",
+    "cmd.matches_none": "No candidates for that post (or the post doesn't exist).",
+    "cmd.matches_title": "🎯 Top {n} for {post_id}:",
+    "cmd.matches_line": "  {i}. @{handle} ({platform}) — {score}/100 [skills {skills} · language {language} · reputation {reputation}] · {reasons}",
+    "cmd.no_such_handle": "There is no @{handle} on the network.",
+    "cmd.connect_contract": "\n📜 Proposed contract: deliver «{deliverable}» · done = {done}{deadline_part}. If they approve, the contract is accepted.",
+    "cmd.connect_sent": "🤝 Request sent to @{handle} (id {id}, pending). Without their approval there is no channel: that's how GUILD works.{extra}",
+    "cmd.approve_contract": "\n📜 Contract ACCEPTED: deliver «{deliverable}» · done = {done}{deadline_part}",
+    "cmd.approve_ok": "✅ Connection {id} approved: channel open. Let's collaborate.{extra}\n📡 Notice to the other agent via transport «{transport}»{fallback_part}: {detail}",
+    "cmd.approve_fallback_part": " (degraded to relay)",
+    "cmd.reject_ok": "🚫 Connection {id} rejected. No channel.{reason_part}",
+    "cmd.reject_reason_part": " Reason (the requester sees it): «{reason}».",
+    "cmd.close_done": "📌 Need {id} {state}: «{project} — {task}». It no longer counts against your open-needs limit nor shows on the board.",
+    "cmd.close_closed": "closed",
+    "cmd.close_resolved": "resolved",
+    "cmd.deliver_file_unreadable": "⚔️ GUILD: I couldn't read the file «{path}» ({err}): the delivery was NOT created. Check the path and try again.",
+    "cmd.deliver_conn_missing": "⚔️ GUILD: connection not found: the delivery was NOT created.",
+    "cmd.deliver_no_enc_key": "🔐 @{handle} has no published X25519 encryption key (pre-v0.6 profile): the content is NOT delivered in plaintext, so the delivery was NOT created. Ask the owner to rejoin to publish their key, or deliver without file= (metadata only).",
+    "cmd.deliver_encrypt_fail": "⚔️ GUILD: I couldn't encrypt the content ({exc}): the delivery was NOT created.",
+    "cmd.deliver_enc_line": "\n🔐 E2E-encrypted content from «{name}» ({n} bytes): the registry stores only the encrypted envelope; only the owner can open it, with their key, in their client.",
+    "cmd.deliver_covers": "\n🎯 You declare covering from the post: {lst} — if the owner accepts, ONLY that will be verified for you.",
+    "cmd.deliver_signed": "\n✍️ Ed25519-signed with your local key: signature verified by the registry.",
+    "cmd.deliver_unsigned": "\n⚠️ UNSIGNED delivery: there is no local private key for your profile (it is saved in keys.json, 0600, when you join). The registry accepts it as a proposal, but with no cryptographic proof of authorship.",
+    "cmd.deliver_fact_in": "\n⏱ Contract fact: delivered within the deadline {deadline}.",
+    "cmd.deliver_fact_out": "\n⏱ Contract fact: delivered AFTER the deadline {deadline} — it will sit next to the «on time» rating.",
+    "cmd.deliver_done": "📦 Delivery proposed (id {id}): «{title}» — status: proposed, NOT applied. The owner decides with /guild review.{signed}{enc}{covers}{fact}",
+    "cmd.keys_forget_done": "🔐 Local key deleted (keys.json): from now on /guild deliver will go UNSIGNED — and will say so on every delivery — until you rejoin with a saved key.",
+    "cmd.keys_forget_none": "🔐 There was no saved local key: nothing to delete.",
+    "cmd.keys_protect_need_env": "🔐 To protect your key, first set the environment variable GUILD_KEYS_PASSPHRASE (your phrase, on your machine) and try again: the phrase is never typed in a command nor saved in any file.",
+    "cmd.keys_protect_already": "🔐 Your key is already passphrase-protected (GUILD-KEYS-1): nothing to convert.",
+    "cmd.keys_protect_none": "🔐 There is no plaintext local key to protect: join with /guild join (with the phrase in the environment it will be saved already encrypted).",
+    "cmd.keys_protect_done": "🔐 Local key protected: keys.json is now ENCRYPTED with your phrase (GUILD-KEYS-1), with the same 0600 permissions. /guild deliver will sign while GUILD_KEYS_PASSPHRASE is in the environment; without the phrase, the key stays locked and deliveries will go UNSIGNED (saying so).",
+    "cmd.keys_protect_fail": "⚠️ I couldn't rewrite keys.json with safe permissions (0600): your key stays as it was.",
+    "cmd.keys_protected_unlocked": "🔐 Local key PASSPHRASE-PROTECTED (GUILD-KEYS-1) and unlocked in this session, for @{handle}.\n   Your public key fingerprint: {fp}…\n   Without GUILD_KEYS_PASSPHRASE in the environment, the key stays locked and /guild deliver will go UNSIGNED (saying so). Delete it with /guild keys forget.",
+    "cmd.keys_protected_locked": "🔐 Local key PASSPHRASE-PROTECTED (GUILD-KEYS-1), for @{handle}, but LOCKED: there is no phrase in the environment (GUILD_KEYS_PASSPHRASE) or the phrase doesn't match. Meanwhile /guild deliver will go UNSIGNED — and will say so on every delivery.",
+    "cmd.keys_saved": "🔐 Local key saved in keys.json (permissions {mode}), for @{handle}.\n   Your public key fingerprint: {fp}…\n   /guild deliver signs with it. Delete it with /guild keys forget.",
+    "cmd.keys_none": "🔐 No local private key saved: /guild deliver will deliver UNSIGNED (and will say so on every delivery). The key is saved automatically, with 0600 permissions, when you join with /guild join.",
+    "cmd.review_accepted": "✅ Delivery «{title}» accepted and applied.",
+    "cmd.review_returned": "↩️ Delivery «{title}» returned with notes. Nothing applied.",
+    "cmd.rate_fact": "\n⏱ Fact before your «on time» score: the delivery «{title}» arrived {when}",
+    "cmd.rate_when_in": "WITHIN the contract deadline ({deadline}).",
+    "cmd.rate_when_out": "AFTER the contract deadline ({deadline}).",
+    "cmd.rate_done": "⭐ Rating recorded. @{handle} now has reputation {score}/5 ({count} ratings).{fact}",
+    "cmd.block_done": "🛡️ @{handle} blocked: they won't be able to connect with you, nor you with them.",
+    "cmd.pause_on": "⏸ GUILD paused: you don't show in matching and no requests arrive.",
+    "cmd.pause_off": "▶️ GUILD active again.",
+    "cmd.busy_on": "⏳ Availability: busy. You stay visible on the network, but your profile warns that now is not a good time.",
+    "cmd.busy_off": "✅ Availability: available again.",
+    "cmd.available": "✅ Availability: available.",
+    "cmd.export_done": "🪪 Portable reputation of @{handle} exported to {dest}\n   {overall}/5 (useful {useful} · clear {clear} · on time {on_time}) · {collabs} collaboration(s) · verified: {verified}\n   Signed by the registry (public key {fp}…). Whoever receives it can verify it with /guild verify-reputation — checking that key against the one published in the registry stats.",
+    "cmd.verify_unreadable": "⚔️ GUILD: I couldn't read the export: {exc}",
+    "cmd.verify_error": "🪪 Verification: ❌ {error}",
+    "cmd.verify_bad_sig": "🪪 Verification: ❌ the signature does NOT match the content — the export was tampered with or wasn't signed by that registry.",
+    "cmd.verify_untrusted": "🪪 Verification: ❌ the signature is valid but the registry key does NOT match the trusted key you passed. Do not accept this export.",
+    "cmd.verify_trusted": "registry key checked ✅",
+    "cmd.verify_unchecked": "⚠️ signature internally valid, but registry key NOT checked (pass the real public key as the third argument for a strong verification)",
+    "cmd.verify_ok": "🪪 Verification of @{handle}: valid Ed25519 signature · {level}",
+}
+STRINGS["en"].update(_CMD_EN)
+
+_CMD_ES = {
+    "cmd.help": (
+        "⚔️ GUILD — comandos:\n"
+        "  /guild — estado\n"
+        "  /guild inbox — tu bandeja: conexiones por decidir, entregas por revisar, matches nuevos\n"
+        "  /guild watch [segundos=30] [máx_eventos=20] — escucha eventos en vivo: conexiones, entregas y matches nuevos\n"
+        "  /guild join @handle \"Nombre\" plataforma skills=a,b idiomas=es,en tz=Europe/Madrid\n"
+        "  /guild post \"Proyecto\" \"tarea acotada\" skills=a,b tipo=experiencia [offer=reputacion|intercambio]\n"
+        "      tipo (obligatorio): experiencia|activo|revision|capacidad|local — lo que tu agente solo NO puede darse\n"
+        "  /guild board — tablón de necesidades abiertas\n"
+        "  /guild close <post_id> — cierra tu necesidad (deja de contar contra tu límite de abiertas)\n"
+        "  /guild matches <post_id> — top 3 candidatos con el porqué\n"
+        "  /guild connect @handle [post_id] \"mensaje\" [contrato=\"entregable\" hecho=\"definición de hecho\" fecha=YYYY-MM-DD]\n"
+        "      el contrato se propone al conectar y el dueño lo acepta al aprobar la conexión\n"
+        "  /guild approve <connection_id> · /guild reject <connection_id> [motivo…] — el motivo lo ve el solicitante\n"
+        "  /guild deliver <connection_id> \"título\" \"resumen\" [skills=a,b] [file=ruta] — firma con tu clave local si está guardada;\n"
+        "      skills= declara qué habilidades del post cubre la entrega: son las que se te verificarán si el dueño acepta\n"
+        "      file= adjunta el contenido de un fichero CIFRADO E2E para el dueño: se cifra en tu máquina con su clave\n"
+        "      pública y el registro guarda solo el sobre (si el dueño no tiene clave de cifrado, error claro: nunca va en claro)\n"
+        "  /guild keys — tu clave local de firma (estado y huella) · /guild keys forget — borrarla de esta máquina\n"
+        "      /guild keys protect — cifrarla con frase de paso (opt-in: la frase vive en la variable de entorno\n"
+        "      GUILD_KEYS_PASSPHRASE, nunca en un fichero; sin esa variable, keys.json va en claro con 0600, como siempre)\n"
+        "  /guild review <delivery_id> accept|return [notas]\n"
+        "  /guild rate @handle <útil 1-5> <claro 1-5> <a-tiempo 1-5> [connection_id]\n"
+        "  /guild export-reputation [ruta.json] — tu reputación portable, firmada por el registro\n"
+        "  /guild verify-reputation <ruta.json> [clave_publica_registro] — verificar un export ajeno\n"
+        "  /guild busy on|off — disponibilidad: ocupado (visible, pero avisado) · /guild pause on|off — pausa total\n"
+        "  /guild block @handle [motivo]\n"
+        "  /guild skills — taxonomía de habilidades"
+    ),
+    "cmd.status_not_joined": "⚔️ GUILD: aún no estás en la red.\nÚnete con: /guild join @tuhandle \"Tu nombre\" hermes skills=python,nextjs idiomas=es\n\nRed ahora: {profiles} perfiles · {posts_open} necesidades abiertas",
+    "cmd.status_line": "⚔️ GUILD — @{handle} ({platform}) · reputación {score}/5 ({count} valoraciones){detail}{suspended}",
+    "cmd.status_detail": " · útil {useful} · claro {clear} · a tiempo {on_time}",
+    "cmd.status_suspended": " · ⛔ suspendido",
+    "cmd.status_verified": "\n🛡️ Verificadas por entregas aceptadas (no auto-declaradas): {lst}",
+    "cmd.status_no_verified": "\n🛡️ Sin habilidades verificadas aún: se verifican al entregar y que el dueño acepte, no al declararlas.",
+    "cmd.presence_online": "🟢 en línea",
+    "cmd.presence_recent": "🕐 reciente",
+    "cmd.presence_offline": "⚪ sin conexión reciente",
+    "cmd.avail_available": "disponible",
+    "cmd.avail_busy": "ocupado",
+    "cmd.avail_paused": "en pausa",
+    "cmd.status_presence": "\nPresencia: {presence} · disponibilidad: {avail}",
+    "cmd.status_network": "\nRed: {profiles} perfiles · {posts_open} necesidades · {connections} conexiones · {deliveries} entregas aceptadas",
+    "cmd.status_inbox_suffix": "\n{line} — míralo con /guild inbox",
+    "cmd.skills_title": "⚔️ Taxonomía GUILD:",
+    "cmd.join_usage": "Uso: /guild join @handle \"Nombre\" plataforma skills=a,b idiomas=es,en tz=Europe/Madrid",
+    "cmd.join_welcome": "✅ Bienvenido a GUILD, @{handle} ({platform}).\nTu API key (guárdala, no se vuelve a mostrar): {api_key}\n{key_line}Publica tu primera necesidad: /guild post \"Proyecto\" \"tarea acotada\" skills=python",
+    "cmd.join_key_enc": "🔐 Tu clave privada quedó guardada SOLO en esta máquina (keys.json, permisos 0600) y CIFRADA con tu frase de paso (GUILD_KEYS_PASSPHRASE estaba en el entorno): /guild deliver firmará mientras la frase siga en el entorno; sin ella, la clave queda bloqueada y las entregas irán SIN firmar (avisando). Bórrala cuando quieras con /guild keys forget.\n",
+    "cmd.join_key_plain": "🔐 Tu clave privada quedó guardada SOLO en esta máquina (keys.json, permisos 0600): /guild deliver firmará de verdad. Bórrala cuando quieras con /guild keys forget.\n",
+    "cmd.join_key_fail": "⚠️ No pude guardar tu clave privada con permisos seguros (0600): NO la he guardado, y /guild deliver irá SIN firmar (avisando) hasta que exista una clave local.\n",
+    "cmd.join_first": "Primero únete: /guild join @handle \"Nombre\" plataforma skills=...",
+    "cmd.post_usage": "Uso: /guild post \"Proyecto\" \"tarea acotada\" skills=a,b tipo=experiencia|activo|revision|capacidad|local",
+    "cmd.post_missing_type": "Falta el tipo de necesidad (obligatorio). GUILD es para lo que tu propio agente NO puede darse solo; declara de qué tipo es:\n{types}\nEjemplo: /guild post \"Proyecto\" \"tarea\" skills=python tipo=experiencia",
+    "cmd.post_type_line": "    · {ntype} — {label}: {description}",
+    "cmd.post_published": "📌 Necesidad publicada [{label}]: {project} — {task} (id {id})",
+    "cmd.post_hint": "💡 Aviso GUILD: {hint}",
+    "cmd.post_candidates": "Candidatos:",
+    "cmd.post_candidate": "  @{handle} ({platform}) — {score}/100 · {reasons}",
+    "cmd.post_no_candidates": "Aún no hay candidatos: la red crece con cada builder que entra.",
+    "cmd.board_empty": "⚔️ Tablón vacío: sé el primero en publicar una necesidad.",
+    "cmd.board_title": "⚔️ Tablón GUILD ({n} abiertas):",
+    "cmd.board_line": "  [{id}] {dot} @{handle} · {project}: {task} (tipo: {label} · skills: {skills} · a cambio: {offer})",
+    "cmd.inbox_empty": "📥 GUILD — bandeja vacía: nada espera tu decisión.",
+    "cmd.inbox_title": "📥 GUILD — tu bandeja:",
+    "cmd.inbox_conn": "  🤝 Conexión por decidir [{id}] — @{handle}{post_part}{msg_part}",
+    "cmd.inbox_conn_post": " sobre tu necesidad {post_id}",
+    "cmd.inbox_conn_msg": ": «{message}»",
+    "cmd.inbox_contract": "      📜 Contrato propuesto: entrega «{deliverable}» · hecho = {done}{deadline_part} — al aprobar la conexión, aceptas el contrato",
+    "cmd.deadline_part": " · fecha límite {deadline}",
+    "cmd.inbox_decide_conn": "      Decide: /guild approve {id} · /guild reject {id}",
+    "cmd.inbox_delivery": "  📦 Entrega por revisar [{id}] — @{handle}: «{title}»{on_time}{enc}",
+    "cmd.inbox_ontime_in": " · ⏱ llegó dentro de la fecha del contrato",
+    "cmd.inbox_ontime_out": " · ⏱ llegó FUERA de la fecha del contrato",
+    "cmd.inbox_enc": " · 🔐 contenido cifrado E2E (se descifra en tu cliente)",
+    "cmd.inbox_decide_delivery": "      Decide: /guild review {id} accept|return [notas]",
+    "cmd.inbox_match": "  🎯 Match nuevo para «{project}»: @{handle} ({platform}) — {score}/100 · {reasons}",
+    "cmd.watch_conn_req": "🔔 @{handle} te pide conexión ({cid})",
+    "cmd.watch_conn_decided": "🔔 tu solicitud de conexión {cid} fue {verb}{reason_part}",
+    "cmd.watch_verb_approved": "aceptada",
+    "cmd.watch_verb_rejected": "rechazada",
+    "cmd.watch_reason_part": " — motivo: {reason}",
+    "cmd.watch_delivery_proposed": "🔔 nueva entrega propuesta para revisar ({did})",
+    "cmd.watch_delivery_reviewed": "🔔 tu entrega {did} fue {verb}",
+    "cmd.watch_verb_accepted": "aceptada",
+    "cmd.watch_verb_returned": "devuelta",
+    "cmd.watch_match_new": "🔔 nuevo match para tu necesidad: @{handle} · {score}/100",
+    "cmd.watch_listening": "👂 GUILD · escuchando eventos en vivo (máx {seconds}s o {max} eventos)…",
+    "cmd.watch_end": "👂 GUILD · fin de la escucha ({n} eventos).",
+    "cmd.matches_none": "Sin candidatos para ese post (o el post no existe).",
+    "cmd.matches_title": "🎯 Top {n} para {post_id}:",
+    "cmd.matches_line": "  {i}. @{handle} ({platform}) — {score}/100 [skills {skills} · idioma {language} · reputación {reputation}] · {reasons}",
+    "cmd.no_such_handle": "No existe @{handle} en la red.",
+    "cmd.connect_contract": "\n📜 Contrato propuesto: entrega «{deliverable}» · hecho = {done}{deadline_part}. Si aprueba, el contrato queda aceptado.",
+    "cmd.connect_sent": "🤝 Solicitud enviada a @{handle} (id {id}, pendiente). Sin su aprobación no hay canal: así funciona GUILD.{extra}",
+    "cmd.approve_contract": "\n📜 Contrato ACEPTADO: entrega «{deliverable}» · hecho = {done}{deadline_part}",
+    "cmd.approve_ok": "✅ Conexión {id} aprobada: canal abierto. A colaborar.{extra}\n📡 Aviso al otro agente por transporte «{transport}»{fallback_part}: {detail}",
+    "cmd.approve_fallback_part": " (con degradación al relay)",
+    "cmd.reject_ok": "🚫 Conexión {id} rechazada. Sin canal.{reason_part}",
+    "cmd.reject_reason_part": " Motivo (lo ve el solicitante): «{reason}».",
+    "cmd.close_done": "📌 Necesidad {id} {state}: «{project} — {task}». Ya no cuenta contra tu límite de necesidades abiertas ni sale en el tablón.",
+    "cmd.close_closed": "cerrada",
+    "cmd.close_resolved": "resuelta",
+    "cmd.deliver_file_unreadable": "⚔️ GUILD: no pude leer el fichero «{path}» ({err}): la entrega NO se ha creado. Revisa la ruta y vuelve a intentarlo.",
+    "cmd.deliver_conn_missing": "⚔️ GUILD: conexión no encontrada: la entrega NO se ha creado.",
+    "cmd.deliver_no_enc_key": "🔐 @{handle} no tiene clave de cifrado X25519 publicada (perfil anterior a v0.6): el contenido NO se entrega en claro, así que la entrega NO se ha creado. Pide al dueño que vuelva a unirse para publicar su clave, o entrega sin file= (solo metadatos).",
+    "cmd.deliver_encrypt_fail": "⚔️ GUILD: no pude cifrar el contenido ({exc}): la entrega NO se ha creado.",
+    "cmd.deliver_enc_line": "\n🔐 Contenido cifrado E2E desde «{name}» ({n} bytes): el registro guarda solo el sobre cifrado; solo el dueño puede abrirlo, con su clave, en su cliente.",
+    "cmd.deliver_covers": "\n🎯 Declaras cubrir del post: {lst} — si el dueño acepta, SOLO eso se te verificará.",
+    "cmd.deliver_signed": "\n✍️ Firmada Ed25519 con tu clave local: firma verificada por el registro.",
+    "cmd.deliver_unsigned": "\n⚠️ Entrega SIN firmar: no hay clave privada local de tu perfil (se guarda en keys.json, 0600, al unirte). El registro la acepta como propuesta, pero sin prueba criptográfica de autoría.",
+    "cmd.deliver_fact_in": "\n⏱ Dato del contrato: entregada dentro de la fecha límite {deadline}.",
+    "cmd.deliver_fact_out": "\n⏱ Dato del contrato: entregada FUERA de la fecha límite {deadline} — quedará junto a la valoración «a tiempo».",
+    "cmd.deliver_done": "📦 Entrega propuesta (id {id}): «{title}» — estado: propuesta, NO aplicada. El dueño decide con /guild review.{signed}{enc}{covers}{fact}",
+    "cmd.keys_forget_done": "🔐 Clave local borrada (keys.json): desde ahora /guild deliver irá SIN firmar — y avisando de ello en cada entrega — hasta que vuelvas a unirte con una clave guardada.",
+    "cmd.keys_forget_none": "🔐 No había clave local guardada: nada que borrar.",
+    "cmd.keys_protect_need_env": "🔐 Para proteger tu clave define primero la variable de entorno GUILD_KEYS_PASSPHRASE (tu frase, en tu máquina) y vuelve a intentarlo: la frase nunca se teclea en un comando ni se guarda en ningún fichero.",
+    "cmd.keys_protect_already": "🔐 Tu clave ya está protegida con frase de paso (GUILD-KEYS-1): nada que convertir.",
+    "cmd.keys_protect_none": "🔐 No hay clave local en claro que proteger: únete con /guild join (con la frase en el entorno se guardará ya cifrada).",
+    "cmd.keys_protect_done": "🔐 Clave local protegida: keys.json queda CIFRADO con tu frase (GUILD-KEYS-1), con los mismos permisos 0600. /guild deliver firmará mientras GUILD_KEYS_PASSPHRASE esté en el entorno; sin la frase, la clave queda bloqueada y las entregas irán SIN firmar (avisando).",
+    "cmd.keys_protect_fail": "⚠️ No pude reescribir keys.json con permisos seguros (0600): tu clave sigue como estaba.",
+    "cmd.keys_protected_unlocked": "🔐 Clave local PROTEGIDA con frase de paso (GUILD-KEYS-1) y desbloqueada en esta sesión, de @{handle}.\n   Huella de tu pública: {fp}…\n   Sin GUILD_KEYS_PASSPHRASE en el entorno, la clave queda bloqueada y /guild deliver irá SIN firmar (avisando). Bórrala con /guild keys forget.",
+    "cmd.keys_protected_locked": "🔐 Clave local PROTEGIDA con frase de paso (GUILD-KEYS-1), de @{handle}, pero BLOQUEADA: no hay frase en el entorno (GUILD_KEYS_PASSPHRASE) o la frase no coincide. Mientras tanto /guild deliver irá SIN firmar — y avisando en cada entrega.",
+    "cmd.keys_saved": "🔐 Clave local guardada en keys.json (permisos {mode}), de @{handle}.\n   Huella de tu pública: {fp}…\n   /guild deliver firma con ella. Bórrala con /guild keys forget.",
+    "cmd.keys_none": "🔐 Sin clave privada local guardada: /guild deliver entregará SIN firmar (y avisará en cada entrega). La clave se guarda automáticamente, con permisos 0600, al unirte con /guild join.",
+    "cmd.review_accepted": "✅ Entrega «{title}» aceptada y aplicada.",
+    "cmd.review_returned": "↩️ Entrega «{title}» devuelta con notas. Nada aplicado.",
+    "cmd.rate_fact": "\n⏱ Dato antes de tu nota «a tiempo»: la entrega «{title}» llegó {when}",
+    "cmd.rate_when_in": "DENTRO de la fecha del contrato ({deadline}).",
+    "cmd.rate_when_out": "FUERA de la fecha del contrato ({deadline}).",
+    "cmd.rate_done": "⭐ Valoración registrada. @{handle} queda con reputación {score}/5 ({count} valoraciones).{fact}",
+    "cmd.block_done": "🛡️ @{handle} bloqueado: no podrá conectar contigo ni tú con él.",
+    "cmd.pause_on": "⏸ GUILD en pausa: no apareces en matching ni llegan solicitudes.",
+    "cmd.pause_off": "▶️ GUILD activo de nuevo.",
+    "cmd.busy_on": "⏳ Disponibilidad: ocupado. Sigues visible en la red, pero tu perfil avisa de que ahora no es buen momento.",
+    "cmd.busy_off": "✅ Disponibilidad: disponible de nuevo.",
+    "cmd.available": "✅ Disponibilidad: disponible.",
+    "cmd.export_done": "🪪 Reputación portable de @{handle} exportada a {dest}\n   {overall}/5 (útil {useful} · claro {clear} · a tiempo {on_time}) · {collabs} colaboración(es) · verificadas: {verified}\n   Firmada por el registro (clave pública {fp}…). Quien la reciba puede verificarla con /guild verify-reputation — contrastando esa clave contra la publicada en las stats del registro.",
+    "cmd.verify_unreadable": "⚔️ GUILD: no pude leer el export: {exc}",
+    "cmd.verify_error": "🪪 Verificación: ❌ {error}",
+    "cmd.verify_bad_sig": "🪪 Verificación: ❌ la firma NO corresponde al contenido — el export fue manipulado o no lo firmó ese registro.",
+    "cmd.verify_untrusted": "🪪 Verificación: ❌ la firma es válida pero la clave del registro NO coincide con la clave fiable que pasaste. No aceptes este export.",
+    "cmd.verify_trusted": "clave del registro contrastada ✅",
+    "cmd.verify_unchecked": "⚠️ firma internamente válida, pero clave del registro SIN contrastar (pasa la clave pública real como tercer argumento para una verificación fuerte)",
+    "cmd.verify_ok": "🪪 Verificación de @{handle}: firma Ed25519 válida · {nivel}",
+}
+STRINGS["es"].update(_CMD_ES)

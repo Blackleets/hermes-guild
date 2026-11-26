@@ -384,6 +384,104 @@ class GuildClient:
         me = reg.get_profile(self.profile_id) if self.profile_id else None
         return {"me": me, "network": reg.stats()}
 
+    # --------------------------------- superficie para los entry points
+    # (v0.8): lo que tools/hooks/comandos/dashboard necesitan y antes
+    # leían abriendo el Registry directamente. Misma semántica en los
+    # dos modos; donde el HTTP no expone un equivalente exacto se
+    # degrada de forma explícita y documentada, nunca en silencio.
+
+    def close(self):
+        """Cierra el Registry local envuelto (en HTTP no hay nada)."""
+        if self.registry is not None:
+            try:
+                self.registry.close()
+            except Exception:
+                pass
+
+    def stats(self):
+        if self.base_url:
+            return self._http("GET", "/v1/stats")
+        return self._need_local().stats()
+
+    def list_profiles(self, include_paused=True):
+        if self.base_url:
+            return self._http("GET", "/v1/profiles")
+        return self._need_local().list_profiles(include_paused=include_paused)
+
+    def get_profile(self, profile_id):
+        """Perfil por id. En HTTP el registro solo expone el propio
+        (/v1/profiles/me) y los públicos por @handle: para ids ajenos
+        devuelve None y el llamador degrada (p. ej. enseña el id)."""
+        if self.base_url:
+            if profile_id and profile_id == self.profile_id:
+                return self.me()
+            return None
+        return self._need_local().get_profile(profile_id)
+
+    def get_profile_by_handle(self, handle):
+        if self.base_url:
+            h = str(handle or "").strip().lstrip("@").lower()
+            if not h:
+                return None
+            try:
+                return self._http("GET", f"/v1/profiles/{h}")
+            except GuildError as exc:
+                if " 404" in str(exc):
+                    return None
+                raise
+        return self._need_local().get_profile_by_handle(handle)
+
+    def get_post(self, post_id):
+        """Un post por id. En HTTP no hay endpoint de post único: se
+        resuelve contra el tablón de abiertas (que es donde un post
+        referenciable desde connect vive)."""
+        if self.base_url:
+            for p in self.board():
+                if p.get("id") == post_id:
+                    return p
+            return None
+        return self._need_local().get_post(post_id)
+
+    def profile_of(self, profile_id, conn=None):
+        """Versión pública de `_profile_of` (perfil de la otra parte
+        de una conexión, para su clave de cifrado)."""
+        return self._profile_of(profile_id, conn)
+
+    def connection_facts(self, connection_id):
+        """Hechos de una conexión (contrato + puntualidad por entrega).
+        En HTTP el registro no expone los hechos por entrega: se
+        devuelve el contrato (viene en la propia conexión) y la lista
+        de entregas vacía — las notas de puntualidad pre-valoración
+        solo se componen en local; la entrega creada SÍ trae su
+        `on_time` en la respuesta en ambos modos."""
+        if self.base_url:
+            conn = self.get_connection(connection_id)
+            if not conn:
+                return None
+            return {"connection_id": connection_id, "status": conn.get("status"),
+                    "contract": conn.get("contract"),
+                    "contract_status": conn.get("contract_status"),
+                    "deliveries": []}
+        return self._need_local().connection_facts(connection_id)
+
+    def create_delivery_raw(self, connection_id, title, summary="", payload_ref="",
+                            skills_covered=None, enc=None, content_hash=None,
+                            signature=None):
+        """Crea una entrega con la firma/sobre YA calculados por el
+        llamador (la vía del comando /guild deliver: firma con la
+        clave de keys.json si la hay; sin clave, entrega sin firmar y
+        avisando). `deliver()` sigue siendo la vía cómoda que firma
+        siempre con la clave del cliente."""
+        if self.base_url:
+            return self._http("POST", f"/v1/connections/{connection_id}/deliveries", {
+                "title": title, "summary": summary, "payload_ref": payload_ref,
+                "content_hash": content_hash, "signature": signature,
+                "enc": enc, "skills_covered": skills_covered})
+        return self._need_local().create_delivery(
+            connection_id, self.profile_id, title, summary, payload_ref,
+            content_hash=content_hash, signature=signature, enc=enc,
+            skills_covered=skills_covered)
+
     # -------------------------------------------- eventos en tiempo real
     def events_for(self, after=0):
         """Una página de eventos relevantes para mí (ver

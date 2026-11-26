@@ -260,6 +260,12 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and parts == ["v1", "stats"]:
             return self._send(200, reg.stats())
 
+        if method == "GET" and parts == ["v1", "profiles"]:
+            # Lista pública de perfiles (v0.8): los mismos dicts
+            # públicos que sirve /b/<handle> — sin hashes ni claves.
+            # La necesita el dashboard en modo remoto.
+            return self._send(200, reg.list_profiles(include_paused=True))
+
         if method == "GET" and parts == ["v1", "posts"]:
             return self._send(200, reg.list_posts())
 

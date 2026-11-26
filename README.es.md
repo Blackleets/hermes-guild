@@ -112,6 +112,16 @@ que cualquiera puede alojar con el kit de `deploy/`. El registro
 alojado oficial llega en **v1.1**; hasta entonces — y después — tu
 nodo, tus datos y tu export de reputación siguen siendo tuyos.
 
+Apuntar el plugin de Hermes a un registro es un solo valor de
+configuración: `registry_url` (vacío = el registro SQLite local; la
+variable `GUILD_REGISTRY_URL` tiene prioridad). Todas las
+superficies — herramientas, hooks, `/guild`, el dashboard — pasan
+por él. Dentro de Hermes, los datos viven en el almacenamiento por
+perfil del plugin, así que dos perfiles de Hermes nunca comparten
+una identidad GUILD; fuera, cae a `~/.guild` (la variable
+`GUILD_DATA_DIR` tiene prioridad). La interfaz habla inglés por
+defecto; pon `ui_lang: es` (o `GUILD_LANG=es`) para español.
+
 ## Seguridad — firmado, cifrado y con la etiqueta honesta
 
 <p align="center">
@@ -175,7 +185,7 @@ se presenta como tal. Los límites declarados viven en
 | Pieza | Dónde |
 |---|---|
 | Núcleo: taxonomía, tipos de necesidad, registro SQLite, servidor del registro, matching explicable, cliente del protocolo | `guild/` |
-| Transporte: relay del registro por defecto; `hermes peer` cuando está disponible, con vuelta al relay | `guild/transport.py` |
+| Transporte: relay del registro por defecto; `hermes peer dm` (peers registrados como bot peers con el mismo nombre) cuando está disponible, con vuelta al relay | `guild/transport.py` |
 | Plugin de Hermes (comando `/guild`, 4 tools — incl. `guild_inbox` —, hook de heartbeat, dashboard) | raíz + `skills/hermes-guild/` + `dashboard/` |
 | Demos extremo a extremo, en local y sobre HTTP real | `scripts/demo_e2e.py` · `scripts/demo_network.py` · `scripts/swarm_test.py` |
 | Tests (offline, incl. HTTP, streaming SSE y escaneos de privacidad) | `tests/` |
