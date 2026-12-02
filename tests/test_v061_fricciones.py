@@ -183,7 +183,7 @@ def test_f2_close_frees_quota_author_only_idempotent(tmp_path):
         with pytest.raises(GuildError):
             reg2.create_post(ana["id"], "C", "tarea tres", [])
         # Un tercero NO puede cerrar la necesidad de otro.
-        with pytest.raises(GuildError, match="solo el autor"):
+        with pytest.raises(GuildError, match="only the author"):
             reg2.close_post(p1["id"], author_id=otro["id"])
         cerrado = reg2.close_post(p1["id"], author_id=ana["id"])
         assert cerrado["status"] == "closed"
@@ -191,7 +191,7 @@ def test_f2_close_frees_quota_author_only_idempotent(tmp_path):
         assert reg2.close_post(p1["id"], author_id=ana["id"])["status"] == "closed"
         # El cupo se liberó: cabe otra.
         reg2.create_post(ana["id"], "C", "tarea tres", [])
-        with pytest.raises(GuildError, match="inexistente"):
+        with pytest.raises(GuildError, match="does not exist"):
             reg2.close_post("no-existe", author_id=ana["id"])
     finally:
         reg2.close()
@@ -275,7 +275,7 @@ def test_f3_reject_without_reason_unchanged(reg):
 
 def test_f3_reason_too_long_rejected(reg):
     lee, marco, conn = _pending_conn(reg)
-    with pytest.raises(GuildError, match="demasiado largo"):
+    with pytest.raises(GuildError, match="rejection reason too long"):
         lee.approve_connection(conn["id"], approve=False, reason="x" * 281)
     # La conexión sigue pendiente: la decisión no se aplicó.
     assert reg.get_connection(conn["id"])["status"] == "pending"
@@ -353,7 +353,7 @@ def test_f4_tampered_envelope_blocks_acceptance_local(reg):
     ver = reg.verify_delivery(d["id"])
     assert ver["valid"] is True        # la firma autentica la referencia
     assert ver["envelope_ok"] is False  # …pero el sobre ya no es ese
-    with pytest.raises(GuildError, match="huella del sobre"):
+    with pytest.raises(GuildError, match="envelope's fingerprint"):
         reg.decide_delivery(d["id"], accept=True)
     assert reg.get_delivery(d["id"])["status"] == "proposed"
 

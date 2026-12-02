@@ -34,27 +34,40 @@ from .registry import GuildError, Registry
 
 
 def _status_for(exc: GuildError) -> int:
+    # v0.8.1: the registry/client messages go through i18n (English by
+    # default, Spanish with GUILD_LANG=es), so every rule matches its
+    # distinctive fragment in BOTH languages — the status must not
+    # depend on the language the server happens to run in.
     msg = str(exc)
     # Conflicto de integridad (v0.6.1, F4): el sobre almacenado ya no
     # es el firmado — es un 409, y va ANTES que la regla genérica de
-    # «manipulado»→403 porque el mensaje la contiene.
-    if "huella del sobre" in msg:
+    # «manipulado/tampered»→403 porque el mensaje la contiene.
+    if "huella del sobre" in msg or "envelope's fingerprint" in msg:
         return 409
-    if "ya existe" in msg or "ya está" in msg:
+    if ("ya existe" in msg or "ya está" in msg
+            or "already exists" in msg or "is already" in msg):
         return 409
     if ("vacía" in msg or "van de 1 a 5" in msg or "handle vacío" in msg
             or "need_type" in msg or "tipo de necesidad" in msg
             or "fecha límite" in msg or "disponibilidad inválida" in msg
             or "contrato inválido" in msg or "skills_covered" in msg
-            or "demasiado largo" in msg):
+            or "demasiado largo" in msg
+            or "empty handle" in msg or "not empty" in msg
+            or "ratings go from 1 to 5" in msg
+            or "invalid need type" in msg or "invalid contract deadline" in msg
+            or "invalid availability" in msg or "invalid contract:" in msg
+            or "rejection reason too long" in msg):
         return 422
-    if "límite anti-spam" in msg:
+    if "límite anti-spam" in msg or "anti-spam limit" in msg:
         return 422
     if ("canal" in msg or "bloqueo" in msg or "suspendido" in msg
             or "manipulado" in msg or "firma" in msg
-            or "solo el autor" in msg):
+            or "solo el autor" in msg
+            or "channel" in msg or "a block between" in msg
+            or "suspended" in msg or "tampered" in msg
+            or "signature" in msg or "only the author" in msg):
         return 403
-    if "inexistente" in msg:
+    if "inexistente" in msg or "does not exist" in msg:
         return 404
     return 400
 

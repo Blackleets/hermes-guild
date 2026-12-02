@@ -55,7 +55,10 @@ def _load_state() -> dict:
 
 
 def _save_state(state: dict):
-    state_path().write_text(json.dumps(state, indent=2))
+    # state.json holds the registry api_key (persisted at join), so it
+    # is written through the same 0600 secret-file path as keys.json
+    # (_write_secret_file below) \u2014 never with default permissions.
+    _write_secret_file(state_path(), json.dumps(state, indent=2))
 
 
 # ------------------------------------------------- local keys (v0.6)
@@ -85,12 +88,22 @@ def _write_secret_file(path, text: str) -> bool:
 
 
 def _keys_passphrase() -> str:
-    """Optional passphrase for the local key (v0.7.0): it lives in the
-    environment (GUILD_KEYS_PASSPHRASE), never in a file. Without the
-    variable there is no phrase and keys.json is plaintext (0600),
-    exactly as since v0.6."""
-    import os
-    return os.environ.get("GUILD_KEYS_PASSPHRASE") or ""
+    """Optional passphrase for the local key (v0.7.0): it never lives in
+    a file. Without the phrase, keys.json is plaintext (0600), exactly
+    as since v0.6.
+
+    v0.8.1 (catalog review): inside Hermes the phrase is read through
+    the active profile's secret scope (agent.secret_scope.get_secret)
+    \u2014 in a gateway serving several profiles, os.environ is the LAUNCH
+    profile's environment, not the active profile's .env. Plain env is
+    the path only outside Hermes (CLI, tests, other platforms). The
+    secret is declared optional in plugin.yaml (keys_passphrase)."""
+    try:
+        from agent.secret_scope import get_secret
+    except Exception:
+        import os
+        return os.environ.get("GUILD_KEYS_PASSPHRASE") or ""
+    return get_secret("GUILD_KEYS_PASSPHRASE") or ""
 
 
 def _save_local_keys(profile_id: str, handle: str,

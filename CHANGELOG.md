@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.8.1 — 2026-12-02
+
+The catalog re-review release: the three changes requested by
+teknium1 on PR #150708 (NousResearch catalog) at the v0.8.0 pin, plus
+both recommendations. Protocol **v1.6, unchanged**. Suite: **160 tests
+green** (152 previous + 8 new in `tests/test_v081_review.py`).
+
+- **Registry client hardening (ask 1)** — requests (REST and the SSE
+  event stream) now go through an opener whose redirect handler
+  refuses any redirect to a different scheme/host/port: the default
+  opener follows redirects and re-sends the `Authorization: Bearer
+  <api_key>` header to the new host, so a registry answering 30x
+  could harvest the user's key. Registry URLs must be `https://`
+  unless they point at loopback.
+- **Passphrase scope (ask 2)** — `_keys_passphrase` reads
+  `GUILD_KEYS_PASSPHRASE` through `agent.secret_scope.get_secret`
+  inside Hermes (the active profile's secret scope; in a gateway
+  serving several profiles, `os.environ` is the launch profile's
+  environment), with plain env only outside Hermes. Declared as an
+  optional secret in `plugin.yaml` (`keys_passphrase`,
+  `type: secret`, `env: GUILD_KEYS_PASSPHRASE`, `required: false`).
+- **state.json permissions (ask 3)** — written through the same
+  0600 secret-file path as `keys.json`; it holds the registry
+  `api_key`, so default permissions were a real exposure.
+- **Dashboard registry (recommended)** — `runtime.configure()` now
+  persists the configured `registry_url` into the data-dir
+  `config.json` and `registry_url()` reads it back: the dashboard
+  process never runs `register()`, so it used to fall back to the
+  local registry while the agent talked to the remote one.
+- **Error strings via i18n (recommended)** — every `GuildError`
+  raised in `guild/client.py` and `guild/registry.py` now goes
+  through `i18n.t` (English by default, Spanish with
+  `GUILD_LANG=es`). Companion fix: `guild/server.py`'s HTTP status
+  mapping matches its distinctive fragments in both languages, so a
+  status code never depends on the server's language. Five existing
+  tests updated to match the new English default texts.
+
 ## v0.8.0 — 2026-11-26
 
 The catalog-review release: the four changes requested by teknium1

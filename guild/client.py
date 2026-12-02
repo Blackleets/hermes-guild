@@ -42,12 +42,38 @@ import hashlib
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-from . import e2e, identity, matching, transport as transport_mod
+from . import e2e, i18n, identity, matching, transport as transport_mod
 from .registry import GuildError, Registry
 
+
+def _origin(url: str):
+    """(scheme, host, port) of a URL with default ports filled in \u2014
+    the identity a redirect must preserve for the API key to stay safe."""
+    parts = urllib.parse.urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return (parts.scheme.lower(), (parts.hostname or "").lower(), port)
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that leave the registry's origin.
+
+    The default opener follows redirects and re-sends the request \u2014
+    Authorization header included \u2014 to the new host, so a registry
+    (or anything in its path) answering 30x could harvest the user's
+    API key. A redirect to a different scheme/host/port raises instead;
+    same-origin redirects proceed normally."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _origin(req.full_url) != _origin(newurl):
+            raise GuildError(i18n.t("client.redirect_cross_origin", code=code))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirectHandler)
 
 class GuildClient:
     def __init__(self, registry: Registry | None = None, base_url: str | None = None,
@@ -56,6 +82,11 @@ class GuildClient:
                  enc_private_key: str | None = None):
         self.registry = registry
         self.base_url = (base_url or "").rstrip("/") or None
+        if self.base_url:
+            _parts = urllib.parse.urlsplit(self.base_url)
+            if _parts.scheme != "https" and \
+                    (_parts.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+                raise GuildError(i18n.t("client.registry_url_https"))
         self.api_key = api_key
         self.profile_id = profile_id
         self.private_key = private_key
@@ -70,18 +101,18 @@ class GuildClient:
             req.add_header("Authorization", f"Bearer {self.api_key}")
         data = json.dumps(body).encode() if body is not None else None
         try:
-            with urllib.request.urlopen(req, data=data, timeout=15) as resp:
+            with _OPENER.open(req, data=data, timeout=15) as resp:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             try:
                 detail = json.loads(exc.read().decode()).get("error", str(exc))
             except Exception:
                 detail = str(exc)
-            raise GuildError(f"registro HTTP {exc.code}: {detail}") from exc
+            raise GuildError(i18n.t("client.http_error", code=exc.code, detail=detail)) from exc
 
     def _need_local(self):
         if self.registry is None:
-            raise RuntimeError("modo local no disponible en este cliente (solo HTTP)")
+            raise RuntimeError(i18n.t("client.local_unavailable"))
         return self.registry
 
     # ----------------------------------------------------------- protocolo
@@ -229,7 +260,7 @@ class GuildClient:
         el hash firmado: nadie puede ampliarla después sin invalidar
         la firma."""
         if not self.private_key:
-            raise GuildError("este cliente no tiene clave privada: no puede firmar entregas")
+            raise GuildError(i18n.t("client.no_private_key"))
         content_hash = Registry.content_hash_of(connection_id, self.profile_id,
                                                 title, summary, payload_ref,
                                                 skills_covered)
@@ -245,7 +276,7 @@ class GuildClient:
                           if conn.get("target_id") == profile_id
                           else conn.get("requester_handle"))
             if not handle:
-                raise GuildError("no se pudo resolver el @ del dueño de la conexión")
+                raise GuildError(i18n.t("client.owner_unresolved"))
             return self._http("GET", f"/v1/profiles/{handle}")
         return self._need_local().get_profile(profile_id)
 
@@ -272,20 +303,17 @@ class GuildClient:
             elif isinstance(payload, (bytes, bytearray)):
                 data = bytes(payload)
             else:
-                raise GuildError("payload debe ser texto o bytes")
+                raise GuildError(i18n.t("client.payload_type"))
             conn = self.get_connection(connection_id)
             if not conn:
-                raise GuildError("conexión no encontrada")
+                raise GuildError(i18n.t("client.connection_not_found"))
             owner_id = (conn["target_id"]
                         if conn["requester_id"] == self.profile_id
                         else conn["requester_id"])
             owner = self._profile_of(owner_id, conn)
             enc_pub = (owner or {}).get("enc_public_key") or ""
             if not enc_pub:
-                raise GuildError(
-                    "el dueño no tiene clave de cifrado X25519 publicada "
-                    "(enc_public_key vacía: perfil anterior a v0.6): la "
-                    "entrega cifrada no es posible con ese perfil")
+                raise GuildError(i18n.t("client.owner_no_enc_key"))
             aad = f"{connection_id}|{self.profile_id}".encode()
             try:
                 enc = e2e.encrypt_for(enc_pub, data, aad=aad)
@@ -315,12 +343,11 @@ class GuildClient:
         tercero o sobre trasplantado de contexto."""
         d = delivery if isinstance(delivery, dict) else self.get_delivery(delivery)
         if not d:
-            raise GuildError("entrega no encontrada")
+            raise GuildError(i18n.t("client.delivery_not_found"))
         if not d.get("encrypted"):
-            raise GuildError("esta entrega no lleva contenido cifrado")
+            raise GuildError(i18n.t("client.delivery_not_encrypted"))
         if not self.enc_private_key:
-            raise GuildError("este cliente no tiene clave privada de cifrado: "
-                             "no puede descifrar entregas")
+            raise GuildError(i18n.t("client.no_enc_private_key"))
         record = {"ciphertext": d.get("enc_ciphertext", ""),
                   "nonce": d.get("enc_nonce", ""),
                   "ephemeral_public_key": d.get("enc_eph_public_key", ""),
@@ -497,8 +524,7 @@ class GuildClient:
         necesidades abiertas, con puntuación. Solo en local: en HTTP
         el servidor calcula el diff de matches dentro del stream."""
         if self.base_url:
-            raise GuildError("match_pairs no está disponible en modo HTTP: "
-                             "el servidor calcula los matches en el stream")
+            raise GuildError(i18n.t("client.match_pairs_http"))
         return self._need_local().match_pairs(self.profile_id)
 
     def watch_events(self, after=0, max_events=None, timeout=None,
@@ -587,7 +613,7 @@ class GuildClient:
                 req.add_header("Accept", "text/event-stream")
                 if self.api_key:
                     req.add_header("Authorization", f"Bearer {self.api_key}")
-                with urllib.request.urlopen(req, timeout=10) as resp:
+                with _OPENER.open(req, timeout=10) as resp:
                     for raw in resp:
                         if _agotado():
                             return

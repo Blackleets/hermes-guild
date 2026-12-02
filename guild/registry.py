@@ -98,6 +98,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import identity
+from . import i18n
 from .needs import (DEFAULT_NEED_TYPE, NEED_TYPES, normalize_need_type,
                     self_help_hint)
 from .portable import EXPORT_FORMAT, sign_export
@@ -411,7 +412,7 @@ class Registry:
                        skills_wanted=None, languages=None, timezone="", bio=""):
         handle = str(handle).strip().lstrip("@").lower()
         if not handle:
-            raise GuildError("handle vacío")
+            raise GuildError(i18n.t("registry.handle_empty"))
         if not HANDLE_RE.match(handle):
             raise GuildError(
                 f"invalid handle @{handle}: use only lowercase letters, "
@@ -419,7 +420,7 @@ class Registry:
                 "as `hermes peer` names, because handles flow into "
                 "peer addressing")
         if self.get_profile_by_handle(handle):
-            raise GuildError(f"el handle @{handle} ya existe")
+            raise GuildError(i18n.t("registry.handle_exists", handle=handle))
         api_key = identity.generate_api_key()
         kp = identity.generate_keypair()
         enc_kp = identity.generate_enc_keypair()
@@ -576,10 +577,7 @@ class Registry:
             mode = stat.S_IMODE(path.stat().st_mode)
             if mode & 0o077:
                 if explicit:
-                    raise GuildError(
-                        f"clave del registro insegura: {path} tiene permisos "
-                        f"{mode:04o} y una clave privada exige 0600 — corrígelo "
-                        f"con: chmod 600 {path}")
+                    raise GuildError(i18n.t("registry.key_insecure", path=path, mode=mode))
                 os.chmod(path, 0o600)  # fichero por defecto: se aprieta solo
         raw = path.read_text().strip()
         priv = raw.split()[0].strip().lower() if raw else ""
@@ -587,9 +585,7 @@ class Registry:
             return {"private_key": priv,
                     "public_key": identity.public_key_of(priv)}
         except Exception as exc:
-            raise GuildError(
-                f"fichero de clave del registro ilegible: {path} "
-                "(se espera la clave privada Ed25519 en hex)") from exc
+            raise GuildError(i18n.t("registry.key_unreadable", path=path)) from exc
 
     def _legacy_keypair_in_db(self) -> dict | None:
         row = self.db.execute(
@@ -614,8 +610,7 @@ class Registry:
                 kp = {"private_key": priv,
                       "public_key": identity.public_key_of(priv)}
             except Exception as exc:
-                raise GuildError("GUILD_REGISTRY_PRIVATE_KEY no es una clave "
-                                 "Ed25519 válida en hex") from exc
+                raise GuildError(i18n.t("registry.env_key_invalid")) from exc
             self._registry_kp = kp
             return kp
         path, explicit = self._key_file_path()
@@ -656,9 +651,7 @@ class Registry:
         GUILD_REGISTRY_PRIVATE_KEY, la rotación se hace en el entorno
         y este método se niega."""
         if (os.environ.get("GUILD_REGISTRY_PRIVATE_KEY") or "").strip():
-            raise GuildError("la clave del registro viene de "
-                             "GUILD_REGISTRY_PRIVATE_KEY: rótala en el "
-                             "entorno del operador, no desde el registro")
+            raise GuildError(i18n.t("registry.key_from_env"))
         old = self.registry_keypair()
         path, _explicit = self._key_file_path()
         new = identity.generate_keypair()
@@ -680,7 +673,7 @@ class Registry:
         habilidades verificadas. Verificable sin este registro."""
         prof = self.get_profile(pid)
         if not prof:
-            raise GuildError("perfil inexistente")
+            raise GuildError(i18n.t("registry.profile_missing"))
         kp = self.registry_keypair()
         export = {
             "format": EXPORT_FORMAT,
@@ -745,7 +738,7 @@ class Registry:
                 sets.append("availability=?"); vals.append(av)
                 sets.append("paused=?"); vals.append(0)
             else:
-                raise GuildError("disponibilidad inválida: usa available|busy|paused")
+                raise GuildError(i18n.t("registry.availability_invalid"))
         if sets:
             self.db.execute(f"UPDATE profiles SET {', '.join(sets)} WHERE id=?",
                             (*vals, pid))
@@ -767,7 +760,7 @@ class Registry:
         `paused` es la pausa de siempre; available/busy la desactivan."""
         av = str(availability or "").lower()
         if av not in (*AVAILABILITIES, "paused"):
-            raise GuildError("disponibilidad inválida: usa available|busy|paused")
+            raise GuildError(i18n.t("registry.availability_invalid"))
         if av == "paused":
             return self.set_paused(pid, True)
         self.db.execute("UPDATE profiles SET availability=?, paused=0 WHERE id=?",
@@ -779,30 +772,25 @@ class Registry:
     def _require_active(self, pid, accion):
         prof = self.get_profile(pid)
         if not prof:
-            raise GuildError("perfil inexistente")
+            raise GuildError(i18n.t("registry.profile_missing"))
         if prof["suspended"]:
-            raise GuildError(f"perfil suspendido por reportes: no puede {accion} "
-                             "hasta que el operador revise su caso")
+            raise GuildError(i18n.t("registry.profile_suspended", action=i18n.t("registry.action_" + accion)))
         return prof
 
     # ---------------------------------------------------------------- posts
     def create_post(self, author_id, project, task, required_skills, offer_type="reputacion",
                     offer_detail="", need_type=DEFAULT_NEED_TYPE):
-        self._require_active(author_id, "publicar")
+        self._require_active(author_id, "post")
         if not str(task).strip():
-            raise GuildError("la necesidad debe ser una tarea acotada, no vacía")
+            raise GuildError(i18n.t("registry.need_empty"))
         nt = normalize_need_type(need_type)
         if nt not in NEED_TYPES:
-            raise GuildError("tipo de necesidad inválido (need_type): "
-                             f"«{need_type}» — usa uno de: "
-                             + "|".join(NEED_TYPES)
-                             + " (lo que un agente solo no puede auto-resolverse)")
+            raise GuildError(i18n.t("registry.need_type_invalid", need_type=need_type, types="|".join(NEED_TYPES)))
         open_count = self.db.execute(
             "SELECT COUNT(*) FROM posts WHERE author_id=? AND status='open'",
             (author_id,)).fetchone()[0]
         if open_count >= self.limits["max_open_posts"]:
-            raise GuildError(f"límite anti-spam: máximo {self.limits['max_open_posts']} "
-                             "necesidades abiertas por perfil; cierra alguna antes de publicar más")
+            raise GuildError(i18n.t("registry.limit_open_posts", limit=self.limits['max_open_posts']))
         pid = _id()
         self.db.execute(
             "INSERT INTO posts(id,author_id,project,task,required_skills,offer_type,"
@@ -853,9 +841,9 @@ class Registry:
         ni salen en el tablón por defecto."""
         post = self.get_post(post_id)
         if post is None:
-            raise GuildError("necesidad inexistente")
+            raise GuildError(i18n.t("registry.need_missing"))
         if author_id is not None and author_id != post["author_id"]:
-            raise GuildError("solo el autor puede cerrar su necesidad")
+            raise GuildError(i18n.t("registry.need_close_author_only"))
         if post["status"] != "open":
             return post  # idempotente: ya estaba cerrada/resuelta
         new_status = "resolved" if status == "resolved" else "closed"
@@ -898,8 +886,7 @@ class Registry:
         if not contract:
             return {"deliverable": "", "done_criteria": "", "deadline": ""}
         if not isinstance(contract, dict):
-            raise GuildError("contrato inválido: debe ser un objeto con "
-                             "deliverable, done_criteria y deadline")
+            raise GuildError(i18n.t("registry.contract_invalid"))
         out = {"deliverable": str(contract.get("deliverable", "") or ""),
                "done_criteria": str(contract.get("done_criteria",
                                                  contract.get("done", "")) or ""),
@@ -908,27 +895,24 @@ class Registry:
             try:
                 date.fromisoformat(out["deadline"])
             except ValueError:
-                raise GuildError("fecha límite del contrato inválida: "
-                                 f"«{out['deadline']}» — usa formato ISO (YYYY-MM-DD)")
+                raise GuildError(i18n.t("registry.contract_deadline_invalid", deadline=out['deadline']))
         return out
 
     def request_connection(self, requester_id, target_id, post_id=None, message="",
                            contract=None):
         if requester_id == target_id:
-            raise GuildError("no puedes conectar contigo mismo")
-        self._require_active(requester_id, "solicitar conexiones")
-        self._require_active(target_id, "recibir conexiones")
+            raise GuildError(i18n.t("registry.connect_self"))
+        self._require_active(requester_id, "request_connections")
+        self._require_active(target_id, "receive_connections")
         if self.is_blocked_either_way(requester_id, target_id):
-            raise GuildError("conexión imposible: hay un bloqueo entre ambos perfiles")
+            raise GuildError(i18n.t("registry.connect_blocked"))
         ct = self._validate_contract(contract)
         day_ago = _now() - 86400
         sent_today = self.db.execute(
             "SELECT COUNT(*) FROM connections WHERE requester_id=? AND created_at>?",
             (requester_id, day_ago)).fetchone()[0]
         if sent_today >= self.limits["max_connection_requests_day"]:
-            raise GuildError(f"límite anti-spam: máximo "
-                             f"{self.limits['max_connection_requests_day']} solicitudes "
-                             "de conexión por día")
+            raise GuildError(i18n.t("registry.limit_connection_requests", limit=self.limits['max_connection_requests_day']))
         cid = _id()
         self.db.execute(
             "INSERT INTO connections(id,post_id,requester_id,target_id,message,"
@@ -982,13 +966,12 @@ class Registry:
         nada que explicar)."""
         conn = self.get_connection(cid)
         if not conn:
-            raise GuildError("conexión inexistente")
+            raise GuildError(i18n.t("registry.connection_missing"))
         if conn["status"] != "pending":
-            raise GuildError(f"la conexión ya está {conn['status']}")
+            raise GuildError(i18n.t("registry.connection_status", status=conn['status']))
         reason = str(reason or "").strip()
         if len(reason) > REJECTION_REASON_MAX:
-            raise GuildError(f"motivo de rechazo demasiado largo: máximo "
-                             f"{REJECTION_REASON_MAX} caracteres")
+            raise GuildError(i18n.t("registry.rejection_reason_long", max=REJECTION_REASON_MAX))
         status = "approved" if approve else "rejected"
         self.db.execute(
             "UPDATE connections SET status=?, decided_at=?, rejection_reason=?"
@@ -1134,8 +1117,7 @@ class Registry:
     def create_delivery(self, connection_id, author_id, title, summary="", payload_ref="",
                         content_hash=None, signature=None, enc=None, skills_covered=None):
         if not self.can_open_channel(connection_id):
-            raise GuildError("sin canal aprobado no se puede entregar: "
-                             "la conexión debe estar aprobada primero")
+            raise GuildError(i18n.t("registry.deliver_no_channel"))
         # Declaración de cobertura (v0.6.1, F1): la entrega puede
         # declarar qué habilidades DEL POST cubre; es lo único que se
         # verificará de su autor si el dueño la acepta. Se valida
@@ -1147,27 +1129,21 @@ class Registry:
             post = (self.get_post(conn["post_id"])
                     if conn and conn.get("post_id") else None)
             if post is None:
-                raise GuildError(
-                    "skills_covered sin necesidad asociada: la conexión no "
-                    "está ligada a un post, así que no hay habilidades que "
-                    "la entrega pueda declarar cubrir")
+                raise GuildError(i18n.t("registry.skills_covered_no_need"))
             required = {canonical(t) for t in post["required_skills"]}
             fuera = [s for s in covered if s not in required]
             if fuera:
-                raise GuildError(
-                    "skills_covered inválidas: " + ", ".join(fuera)
-                    + " no forman parte de las habilidades de la necesidad ("
-                    + ", ".join(sorted(required)) + ")")
+                raise GuildError(i18n.t("registry.skills_covered_invalid", invalid=", ".join(fuera), required=", ".join(sorted(required))))
         expected = self.content_hash_of(connection_id, author_id, title, summary,
                                         payload_ref, covered)
         if signature is not None or content_hash is not None:
             if not signature or not content_hash:
-                raise GuildError("entrega firmada incompleta: faltan hash de contenido o firma")
+                raise GuildError(i18n.t("registry.delivery_incomplete"))
             if content_hash != expected:
-                raise GuildError("el hash de contenido no coincide con la entrega")
+                raise GuildError(i18n.t("registry.delivery_hash_mismatch"))
             author = self.get_profile(author_id)
             if not author or not identity.verify(author["public_key"], content_hash, signature):
-                raise GuildError("firma Ed25519 inválida: la entrega no es de su autor")
+                raise GuildError(i18n.t("registry.delivery_bad_signature"))
         # Sobre cifrado E2E (v0.6): si viene, viene COMPLETO y en hex.
         # El registro lo guarda sin poder leerlo: el texto en claro
         # jamás pasa por aquí.
@@ -1177,14 +1153,12 @@ class Registry:
             _f = ("ciphertext", "nonce", "ephemeral_public_key", "mac")
             if (not isinstance(enc, dict)
                     or any(not str(enc.get(k) or "").strip() for k in _f)):
-                raise GuildError("entrega cifrada incompleta: el sobre exige "
-                                 "ciphertext, nonce, clave efímera y MAC")
+                raise GuildError(i18n.t("registry.delivery_enc_incomplete"))
             try:
                 for k in _f:
                     bytes.fromhex(str(enc[k]))
             except ValueError as exc:
-                raise GuildError("entrega cifrada inválida: los campos del "
-                                 "sobre deben ser hex") from exc
+                raise GuildError(i18n.t("registry.delivery_enc_not_hex")) from exc
             enc_vals = {"enc_ciphertext": str(enc["ciphertext"]),
                         "enc_nonce": str(enc["nonce"]),
                         "enc_eph_public_key": str(enc["ephemeral_public_key"]),
@@ -1308,9 +1282,9 @@ class Registry:
     def decide_delivery(self, did, accept: bool, owner_notes=""):
         d = self.get_delivery(did)
         if not d:
-            raise GuildError("entrega inexistente")
+            raise GuildError(i18n.t("registry.delivery_missing"))
         if d["status"] != "proposed":
-            raise GuildError(f"la entrega ya está {d['status']}")
+            raise GuildError(i18n.t("registry.delivery_status", status=d['status']))
         if accept:
             # Sobre íntegro o no se acepta (v0.6.1, F4): en una
             # entrega cifrada, la huella del ciphertext ALMACENADO
@@ -1318,15 +1292,11 @@ class Registry:
             # cazaba el MAC si el dueño descifraba antes de aceptar;
             # ahora el servidor lo exige siempre, firmada o no.
             if self._envelope_ok(d) is False:
-                raise GuildError(
-                    "la huella del sobre cifrado no coincide con la "
-                    "referencia firmada (payload_ref): el sobre almacenado "
-                    "fue manipulado tras la firma; no se puede aceptar")
+                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"))
             if d.get("signature"):
                 check = self.verify_delivery(did)
                 if not check["valid"]:
-                    raise GuildError("la firma de la entrega NO verifica (contenido "
-                                     "manipulado o autor distinto): no se puede aceptar")
+                    raise GuildError(i18n.t("registry.delivery_signature_unverifiable"))
         status = "accepted" if accept else "returned"
         self.db.execute(
             "UPDATE deliveries SET status=?, applied=?, owner_notes=?, decided_at=? WHERE id=?",
@@ -1348,7 +1318,7 @@ class Registry:
                    connection_id=None, comment=""):
         for v in (useful, clear, on_time):
             if not (1 <= int(v) <= 5):
-                raise GuildError("las valoraciones van de 1 a 5")
+                raise GuildError(i18n.t("registry.rating_range"))
         rid = _id()
         self.db.execute(
             "INSERT INTO ratings(id,connection_id,rater_id,ratee_id,useful,clear,on_time,"
@@ -1380,7 +1350,7 @@ class Registry:
 
     def report(self, reporter_id, reported_id, reason=""):
         if reporter_id == reported_id:
-            raise GuildError("no puedes reportarte a ti mismo")
+            raise GuildError(i18n.t("registry.report_self"))
         rid = _id()
         self.db.execute(
             "INSERT INTO reports(id,reporter_id,reported_id,reason,created_at)"

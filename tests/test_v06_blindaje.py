@@ -161,7 +161,7 @@ def test_e2e_dueño_sin_clave_publicada_no_recibe_cifrado(reg):
     reg.db.execute("UPDATE profiles SET enc_public_key='' WHERE id=?",
                    (lee.profile_id,))
     reg.db.commit()
-    with pytest.raises(GuildError, match="no tiene clave de cifrado"):
+    with pytest.raises(GuildError, match="no published X25519"):
         marco.deliver(cid, "Truss", payload=SECRETO)
 
 

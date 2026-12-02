@@ -22,6 +22,11 @@ the network mode was dead. Now:
   use and tests); env `GUILD_TRANSPORT` still wins for the channel
   transport, then the data-dir config.json, then the configured
   value, then "auto".
+- `configure()` also persists the configured registry URL into the
+  data-dir config.json, and `registry_url()` reads it back: the
+  dashboard process never runs `register()`, so without this it would
+  always fall back to the local registry while the agent's surfaces
+  talk to the remote one (v0.8.1, catalog review).
 """
 from __future__ import annotations
 
@@ -35,11 +40,42 @@ from .registry import Registry
 _config: dict = {"registry_url": "", "transport": "", "ui_lang": ""}
 
 
+def _persisted_config() -> dict:
+    """The data-dir config.json (shared across the plugin's processes:
+    agent, gateway, dashboard)."""
+    try:
+        from .paths import data_dir
+        cfg_file = data_dir() / "config.json"
+        if cfg_file.exists():
+            data = json.loads(cfg_file.read_text())
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _persist_registry_url(url: str) -> None:
+    """Write the configured registry URL into the data-dir config.json
+    (merged with whatever is already there, e.g. the transport key) so
+    processes that never run register() \u2014 the dashboard \u2014 resolve
+    the same registry as the agent."""
+    try:
+        from .paths import data_dir
+        cfg = _persisted_config()
+        if cfg.get("registry_url", "") == url:
+            return
+        cfg["registry_url"] = url
+        (data_dir() / "config.json").write_text(json.dumps(cfg, indent=2))
+    except Exception:
+        pass
+
+
 def configure(registry_url=None, transport=None, ui_lang=None) -> None:
     """Stash values read from the Hermes plugin config at register()
     time. Anything not passed keeps its previous value."""
     if registry_url is not None:
         _config["registry_url"] = str(registry_url or "").strip()
+        _persist_registry_url(_config["registry_url"])
     if transport is not None:
         _config["transport"] = str(transport or "").strip()
     if ui_lang is not None:
@@ -52,6 +88,9 @@ def registry_url() -> str:
     env = os.environ.get("GUILD_REGISTRY_URL")
     if env:
         return env.strip()
+    persisted = _persisted_config().get("registry_url")
+    if persisted:
+        return str(persisted).strip()
     return _config["registry_url"]
 
 
