@@ -1,15 +1,18 @@
 """Registro GUILD — SQLite local (espejo del esquema Supabase).
 
-SOLO metadatos: perfiles, necesidades, conexiones, entregas (título +
-resumen + referencia + hash de contenido + firma Ed25519), valoraciones
-y bloqueos. Nunca código ni archivos de proyecto: el contenido viaja
-entre agentes solo tras aprobación del dueño; aquí queda su huella
-verificable (hash + firma), no el contenido.
+Guarda metadatos (perfiles, necesidades — con su spec PÚBLICA si la
+hay —, conexiones, títulos/resúmenes, hashes y firmas), SOBRES
+CIFRADOS de entregas (ciphertext E2E que el registro no puede leer:
+sí guarda el contenido cifrado, no «solo metadatos») y evidencia
+REDACTADA de veredictos (huellas/tipos/tamaños). Nunca contenido en
+claro de una entrega, y nunca verifica el contenido cifrado: no
+puede — el veredicto es la atestación firmada del cliente del dueño,
+y aquí se verifican firmas, ataduras y forma, no los checks.
 
 Reglas de oro implementadas aquí, no en la UI:
 - Sin conexión aprobada no hay canal (can_open_channel = False).
-- Una entrega nace como propuesta (applied=0); solo el dueño la marca
-  aceptada, y solo entonces applied=1.
+- Una entrega nace como propuesta (applied=0); aceptarla NO la
+  aplica (v0.9): applied=1 solo cuando el dueño lo declara después.
 - **Entregas firmadas (v0.2):** el autor firma con Ed25519 el hash de
   contenido de su entrega. El registro verifica la firma al guardarla
   y el dueño la re-verifica al aceptar: si el contenido se manipula
@@ -77,6 +80,13 @@ Reglas de oro implementadas aquí, no en la UI:
 - **Inbox (v0.4):** una sola bandeja con las decisiones pendientes
   del dueño — conexiones por decidir, entregas por revisar y matches
   nuevos para sus necesidades abiertas desde su última lectura.
+- **Marketplace + autorización (v0.9, protocolo v1.7):** spec
+  bloqueada firmada por el dueño, bundles cifrados con huellas en
+  la firma, veredicto declarativo transaccionado (solo lo objetivo
+  auto-decide; aceptada no es aplicada), actores explícitos en
+  cada decisión, posts existentes/abiertos con dueño y ayudante,
+  entregas solo de las partes y ratings únicos tras entrega
+  decidida. Detalle: guild/marketplace.py y PROTOCOL.md.
 - **Contrato de colaboración (v0.4):** una solicitud de conexión
   puede proponer contrato (entregable, definición de hecho y fecha
   límite). Al aprobar la conexión, el contrato queda aceptado, y
@@ -86,12 +96,14 @@ Reglas de oro implementadas aquí, no en la UI:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import stat
+import threading
 import time
 import uuid
 from datetime import date, datetime, timezone
@@ -99,6 +111,7 @@ from pathlib import Path
 
 from . import identity
 from . import i18n
+from . import marketplace
 from .needs import (DEFAULT_NEED_TYPE, NEED_TYPES, normalize_need_type,
                     self_help_hint)
 from .portable import EXPORT_FORMAT, sign_export
@@ -132,6 +145,8 @@ CREATE TABLE IF NOT EXISTS posts(
   project TEXT NOT NULL, task TEXT NOT NULL, required_skills TEXT NOT NULL DEFAULT '[]',
   offer_type TEXT NOT NULL DEFAULT 'reputacion', offer_detail TEXT DEFAULT '',
   need_type TEXT NOT NULL DEFAULT 'capacidad',
+  spec_json TEXT NOT NULL DEFAULT '', spec_id TEXT NOT NULL DEFAULT '',
+  spec_hash TEXT NOT NULL DEFAULT '', spec_signature TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open', created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS connections(
   id TEXT PRIMARY KEY, post_id TEXT, requester_id TEXT NOT NULL, target_id TEXT NOT NULL,
@@ -150,9 +165,15 @@ CREATE TABLE IF NOT EXISTS deliveries(
   skills_covered TEXT NOT NULL DEFAULT '',
   enc_ciphertext TEXT DEFAULT '', enc_nonce TEXT DEFAULT '',
   enc_eph_public_key TEXT DEFAULT '', enc_mac TEXT DEFAULT '',
+  bundle_hash TEXT NOT NULL DEFAULT '', manifest_hash TEXT NOT NULL DEFAULT '',
+  base_manifest_hash TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'proposed',
   applied INTEGER NOT NULL DEFAULT 0, owner_notes TEXT DEFAULT '',
   created_at REAL NOT NULL, decided_at REAL);
+CREATE TABLE IF NOT EXISTS verdicts(
+  delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id),
+  verdict_json TEXT NOT NULL, verdict_hash TEXT NOT NULL,
+  signature TEXT NOT NULL, outcome TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS ratings(
   id TEXT PRIMARY KEY, connection_id TEXT, rater_id TEXT NOT NULL, ratee_id TEXT NOT NULL,
   useful INTEGER NOT NULL, clear INTEGER NOT NULL, on_time INTEGER NOT NULL,
@@ -192,6 +213,14 @@ _MIGRATIONS = [
     # rechazo de conexión (F3).
     ("deliveries", "skills_covered", "TEXT NOT NULL DEFAULT ''"),
     ("connections", "rejection_reason", "TEXT NOT NULL DEFAULT ''"),
+    # v0.9 marketplace: spec bloqueada del post y huellas del bundle.
+    ("posts", "spec_json", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "spec_id", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "spec_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("posts", "spec_signature", "TEXT NOT NULL DEFAULT ''"),
+    ("deliveries", "bundle_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("deliveries", "manifest_hash", "TEXT NOT NULL DEFAULT ''"),
+    ("deliveries", "base_manifest_hash", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 # Presencia derivada del heartbeat (v0.4): umbrales en segundos.
@@ -218,6 +247,19 @@ DEFAULT_LIMITS = {
 # Motivo de rechazo de conexión (v0.6.1, F3): texto corto y humano,
 # no un ensayo. 280 caracteres, como un mensaje breve.
 REJECTION_REASON_MAX = 280
+
+PROTOCOL_VERSION = "1.7"
+CAPABILITIES = ("locked_spec", "get_post", "verdict", "applied",
+                "encrypted_deliveries", "sse_events")
+# Topes de entrega (v0.9): el cuerpo HTTP ya tiene tope, pero el
+# registro no se fía de la capa que lo llama.
+TITLE_MAX = 200
+SUMMARY_MAX = 2000
+PAYLOAD_REF_MAX = 512
+ENC_CIPHERTEXT_HEX_MAX = 8_000_000   # 4 MB de texto cifrado, en hex
+# Farming de ratings: como mucho 3 por dirección y pareja en 30 días.
+# No resuelve Sybil (identidades nuevas) y no se afirma que lo haga.
+RATINGS_PER_PAIR_30D = 3
 
 
 def _id() -> str:
@@ -246,15 +288,46 @@ class GuildError(Exception):
     pass
 
 
+def _invalid(detail):
+    return GuildError(i18n.t("registry.invalid", detail=detail))
+
+
+def _text(value, label, cap, *, required=False):
+    """Texto de verdad y acotado en la puerta del registro: un dict,
+    una lista, un surrogate suelto o 1 MB de bio son un 422 limpio,
+    nunca un error de SQLite ni un hilo caído."""
+    if (not isinstance(value, str) or len(value) > cap
+            or any(0xD800 <= ord(c) <= 0xDFFF for c in value)
+            or (required and not value.strip())):
+        raise _invalid(f"{label} must be text of at most {cap} characters"
+                       + (" and not empty" if required else ""))
+    return value
+
+
+def _text_list(value, label, max_items=50, cap=100):
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or len(value) > max_items:
+        raise _invalid(f"{label} must be a list of at most {max_items}")
+    return [_text(v, label, cap) for v in value]
+
+
+def _id_text(value, label="id"):
+    return _text(value, label, 128)
+
+
 class Registry:
     def __init__(self, db_file: str | Path, limits: dict | None = None,
                  registry_key_file: str | Path | None = None):
-        # check_same_thread=False: el servidor HTTP atiende cada petición
-        # en su hilo usando este mismo registro (SQLite serializa las
-        # escrituras; el volumen de una comunidad no exige más).
         self.db_file = Path(db_file)
-        self.db = sqlite3.connect(str(db_file), check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        # Una conexión SQLite POR HILO (v0.9): el servidor HTTP es
+        # multihilo y una conexión compartida entre hilos da «bad
+        # parameter or other API misuse» y transacciones entrelazadas.
+        # SQLite serializa escritores entre conexiones; busy_timeout
+        # hace esperar al que llega segundo en vez de fallar.
+        self._local = threading.local()
+        self._connections = {}   # ident de hilo -> conexión VIVA
+        self._connections_lock = threading.Lock()
         self.db.executescript(SCHEMA)
         self._migrate()
         self.db.commit()
@@ -267,20 +340,115 @@ class Registry:
         self._registry_key_file = (Path(registry_key_file)
                                    if registry_key_file else None)
 
+    @property
+    def db(self):
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(str(self.db_file),
+                                   check_same_thread=False, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=10000")
+            self._local.conn = conn
+            with self._connections_lock:
+                # Nada retenido para siempre: al nacer una conexión se
+                # cierran las de hilos muertos (y una vieja con este
+                # mismo ident reciclado). El servidor además cierra la
+                # suya al final de CADA petición; como mucho vive una
+                # por hilo vivo.
+                alive = {t.ident for t in threading.enumerate()}
+                for ident in [i for i in self._connections
+                              if i not in alive
+                              or i == threading.get_ident()]:
+                    try:
+                        self._connections.pop(ident).close()
+                    except sqlite3.Error:
+                        pass
+                self._connections[threading.get_ident()] = conn
+        return conn
+
+    def close_thread_connection(self):
+        """Cierra la conexión de ESTE hilo (el servidor, por petición)."""
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        with self._connections_lock:
+            self._connections.pop(threading.get_ident(), None)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    @contextlib.contextmanager
+    def _write_tx(self):
+        """BEGIN IMMEDIATE: el candado de escritor de SQLite se toma
+        ANTES de re-comprobar límites/estados, así comprobar-y-escribir
+        es atómico entre hilos (busy_timeout espera, no falla). Dentro,
+        los eventos van con _event (sin commit) y todo o nada."""
+        self.db.commit()  # cierra cualquier transacción previa abierta
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except Exception:
+            self.db.rollback()
+            raise
+        self.db.commit()
+
+    def _event(self, profile_id, kind, detail=""):
+        self.db.execute(
+            "INSERT INTO events(id,profile_id,kind,detail,created_at)"
+            " VALUES(?,?,?,?,?)", (_id(), profile_id, kind, detail, _now()))
+
     def _migrate(self):
         for table, col, ddl in _MIGRATIONS:
             cols = [r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")]
             if col not in cols:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        # v0.9: una spec firmada no se reusa en otro trabajo.
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS posts_spec_id_unique"
+            " ON posts(spec_id) WHERE spec_id <> ''")
+        # v0.9: un rating por (conexión, quien valora, valorado). Una
+        # base antigua puede traer duplicados históricos: NO se borra
+        # nada — sin índice en ese caso, y add_rating bloquea igual
+        # cualquier rating nuevo repetido.
+        dup = self.db.execute(
+            "SELECT 1 FROM ratings WHERE connection_id IS NOT NULL"
+            " GROUP BY connection_id, rater_id, ratee_id"
+            " HAVING COUNT(*) > 1 LIMIT 1").fetchone()
+        if dup is None:
+            self.db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ratings_unique_per_connection"
+                " ON ratings(connection_id, rater_id, ratee_id)"
+                " WHERE connection_id IS NOT NULL")
+
+    # Errores v0.9 con código estable para el mapa HTTP (server.py):
+    # «forbidden/prohibido» 403, «conflict/conflicto» 409, resto 422
+    # cuando el detalle trae un código invalid_*/stuck_*.
+    @staticmethod
+    def _forbidden(detail):
+        return GuildError(i18n.t("registry.forbidden", detail=detail))
+
+    @staticmethod
+    def _invalid(detail):
+        return GuildError(i18n.t("registry.invalid", detail=detail))
+
+    @staticmethod
+    def _conflict(detail):
+        return GuildError(i18n.t("registry.conflict", detail=detail))
 
     def close(self):
-        self.db.close()
+        with self._connections_lock:
+            conns, self._connections = list(self._connections.values()), {}
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._local.conn = None
 
     # -------------------------------------------------------------- eventos
     def log_event(self, profile_id, kind, detail=""):
-        self.db.execute(
-            "INSERT INTO events(id,profile_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
-            (_id(), profile_id, kind, detail, _now()))
+        self._event(profile_id, kind, detail)
         self.db.commit()
 
     def list_events(self, profile_id=None, limit=50):
@@ -410,7 +578,14 @@ class Registry:
     # ------------------------------------------------------------- perfiles
     def create_profile(self, handle, display_name, platform="other", skills_offered=None,
                        skills_wanted=None, languages=None, timezone="", bio=""):
-        handle = str(handle).strip().lstrip("@").lower()
+        handle = _text(handle, "handle", 64).strip().lstrip("@").lower()
+        display_name = _text(display_name, "display_name", 200, required=True)
+        platform = _text(platform, "platform", 50)
+        bio = _text(bio, "bio", 2000)
+        timezone = _text(timezone, "timezone", 100)
+        skills_offered = _text_list(skills_offered, "skills_offered")
+        skills_wanted = _text_list(skills_wanted, "skills_wanted")
+        languages = _text_list(languages, "languages", 20, 35)
         if not handle:
             raise GuildError(i18n.t("registry.handle_empty"))
         if not HANDLE_RE.match(handle):
@@ -426,17 +601,22 @@ class Registry:
         enc_kp = identity.generate_enc_keypair()
         pid = _id()
         now = _now()
-        self.db.execute(
-            "INSERT INTO profiles(id,handle,display_name,platform,bio,skills_offered,"
-            "skills_wanted,languages,timezone,api_key_hash,public_key,enc_public_key,"
-            "created_at,last_seen)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (pid, handle, display_name, platform, bio,
-             json.dumps(normalize_all(skills_offered)), json.dumps(normalize_all(skills_wanted)),
-             json.dumps([str(x).lower() for x in (languages or [])]),
-             timezone, identity.hash_api_key(api_key), kp["public_key"],
-             enc_kp["public_key"], now, now))
-        self.db.commit()
+        try:
+            self.db.execute(
+                "INSERT INTO profiles(id,handle,display_name,platform,bio,skills_offered,"
+                "skills_wanted,languages,timezone,api_key_hash,public_key,enc_public_key,"
+                "created_at,last_seen)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, handle, display_name, platform, bio,
+                 json.dumps(normalize_all(skills_offered)), json.dumps(normalize_all(skills_wanted)),
+                 json.dumps([x.lower() for x in languages]),
+                 timezone, identity.hash_api_key(api_key), kp["public_key"],
+                 enc_kp["public_key"], now, now))
+            self.db.commit()
+        except sqlite3.IntegrityError as exc:  # handle ganado en paralelo
+            self.db.rollback()
+            raise GuildError(i18n.t("registry.handle_exists",
+                                    handle=handle)) from exc
         self.log_event(pid, "profile_created", f"@{handle} ({platform})")
         prof = self.get_profile(pid)
         prof["api_key"] = api_key  # solo se devuelve UNA vez, al crear
@@ -717,21 +897,34 @@ class Registry:
         return self._row_profile(row)
 
     def update_profile(self, pid, **fields):
-        allowed = {"display_name", "platform", "bio", "timezone"}
+        caps = {"display_name": 200, "platform": 50, "bio": 2000,
+                "timezone": 100}
+        unknown = set(fields) - set(caps) - {
+            "skills_offered", "skills_wanted", "languages", "paused",
+            "availability"}
+        if unknown:
+            raise _invalid(f"unknown profile fields {sorted(unknown)}")
         sets, vals = [], []
-        for k in allowed:
+        for k, cap in caps.items():
             if k in fields and fields[k] is not None:
-                sets.append(f"{k}=?"); vals.append(str(fields[k]))
+                sets.append(f"{k}=?")
+                vals.append(_text(fields[k], k, cap,
+                                  required=(k == "display_name")))
         for k in ("skills_offered", "skills_wanted"):
             if k in fields and fields[k] is not None:
-                sets.append(f"{k}=?"); vals.append(json.dumps(normalize_all(fields[k])))
+                sets.append(f"{k}=?")
+                vals.append(json.dumps(normalize_all(
+                    _text_list(fields[k], k))))
         if "languages" in fields and fields["languages"] is not None:
             sets.append("languages=?")
-            vals.append(json.dumps([str(x).lower() for x in fields["languages"]]))
+            vals.append(json.dumps([x.lower() for x in _text_list(
+                fields["languages"], "languages", 20, 35)]))
         if "paused" in fields and fields["paused"] is not None:
+            if not isinstance(fields["paused"], bool):
+                raise _invalid("paused must be a boolean")
             sets.append("paused=?"); vals.append(1 if fields["paused"] else 0)
         if "availability" in fields and fields["availability"] is not None:
-            av = str(fields["availability"]).lower()
+            av = _text(fields["availability"], "availability", 20).lower()
             if av == "paused":
                 sets.append("paused=?"); vals.append(1)
             elif av in AVAILABILITIES:
@@ -750,6 +943,8 @@ class Registry:
         self.db.commit()
 
     def set_paused(self, pid, paused: bool):
+        if not isinstance(paused, bool):
+            raise _invalid("paused must be a boolean")
         self.db.execute("UPDATE profiles SET paused=? WHERE id=?", (1 if paused else 0, pid))
         self.db.commit()
         self.log_event(pid, "paused" if paused else "resumed")
@@ -779,26 +974,69 @@ class Registry:
 
     # ---------------------------------------------------------------- posts
     def create_post(self, author_id, project, task, required_skills, offer_type="reputacion",
-                    offer_detail="", need_type=DEFAULT_NEED_TYPE):
+                    offer_detail="", need_type=DEFAULT_NEED_TYPE,
+                    spec=None, spec_signature=None):
         self._require_active(author_id, "post")
-        if not str(task).strip():
+        project = _text(project, "project", 200)
+        task = _text(task, "task", 5000)
+        required_skills = _text_list(required_skills, "required_skills")
+        offer_type = _text(offer_type, "offer_type", 50)
+        offer_detail = _text(offer_detail, "offer_detail", 2000)
+        need_type = _text(need_type, "need_type", 50)
+        if spec_signature is not None:
+            spec_signature = _text(spec_signature, "spec_signature", 256)
+        if not task.strip():
             raise GuildError(i18n.t("registry.need_empty"))
         nt = normalize_need_type(need_type)
         if nt not in NEED_TYPES:
             raise GuildError(i18n.t("registry.need_type_invalid", need_type=need_type, types="|".join(NEED_TYPES)))
-        open_count = self.db.execute(
-            "SELECT COUNT(*) FROM posts WHERE author_id=? AND status='open'",
-            (author_id,)).fetchone()[0]
-        if open_count >= self.limits["max_open_posts"]:
-            raise GuildError(i18n.t("registry.limit_open_posts", limit=self.limits['max_open_posts']))
+        # Spec bloqueada (v0.9): opcional, pero si viene viene ENTERA:
+        # normalizada por guild/marketplace.py, del propio autor,
+        # firmada con su clave Ed25519 y con spec_id sin usar. Queda
+        # inmutable — no existe ninguna ruta que la edite — y cada
+        # veredicto la re-verifica contra hash y firma.
+        spec_vals = ("", "", "", "")
+        if spec is not None or spec_signature is not None:
+            if spec is None or not spec_signature:
+                raise self._invalid("invalid_spec: a job spec and its owner "
+                                    "signature travel together")
+            try:
+                spec = marketplace.validate_spec(spec)
+            except marketplace.MarketplaceError as exc:
+                raise self._invalid(str(exc)) from exc
+            if spec["owner_id"] != author_id:
+                raise self._forbidden("the spec owner is not the post author")
+            author = self.get_profile(author_id)
+            if not author or not marketplace.verify_document(
+                    spec, author["public_key"], spec_signature):
+                raise self._forbidden("the spec signature is not the owner's")
+            spec_vals = (marketplace.canonical_json(spec), spec["spec_id"],
+                         marketplace.document_hash(spec), spec_signature)
         pid = _id()
-        self.db.execute(
-            "INSERT INTO posts(id,author_id,project,task,required_skills,offer_type,"
-            "offer_detail,need_type,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (pid, author_id, project, task, json.dumps(normalize_all(required_skills)),
-             offer_type, offer_detail, nt, _now()))
-        self.db.commit()
-        self.log_event(author_id, "post_created", f"{project}: {task} [{nt}]")
+        with self._write_tx():
+            # Límite y spec_id DENTRO del candado: 7 hilos ya no cuelan
+            # 7 abiertas sobre un tope de 5 ni reusan una spec firmada.
+            open_count = self.db.execute(
+                "SELECT COUNT(*) FROM posts WHERE author_id=? AND status='open'",
+                (author_id,)).fetchone()[0]
+            if open_count >= self.limits["max_open_posts"]:
+                raise GuildError(i18n.t(
+                    "registry.limit_open_posts",
+                    limit=self.limits["max_open_posts"]))
+            if spec_vals[1] and self.db.execute(
+                    "SELECT 1 FROM posts WHERE spec_id=?",
+                    (spec_vals[1],)).fetchone():
+                raise self._conflict("spec_id already used: a signed spec "
+                                     "cannot be replayed onto another job")
+            self.db.execute(
+                "INSERT INTO posts(id,author_id,project,task,required_skills,"
+                "offer_type,offer_detail,need_type,spec_json,spec_id,spec_hash,"
+                "spec_signature,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, author_id, project, task,
+                 json.dumps(normalize_all(required_skills)),
+                 offer_type, offer_detail, nt, *spec_vals, _now()))
+            self._event(author_id, "post_created",
+                        f"{project}: {task} [{nt}]"[:500])
         post = self.get_post(pid)
         # Aviso anti-ruido (transitorio, no se guarda): si la tarea suena
         # a pregunta de conocimiento puro, se sugiere — sin bloquear —
@@ -812,7 +1050,61 @@ class Registry:
             return None
         p = dict(row)
         p["required_skills"] = json.loads(p["required_skills"])
+        self._attach_spec(p)
         return p
+
+    @staticmethod
+    def _attach_spec(p):
+        raw = p.pop("spec_json", "") or ""
+        markers = bool(raw or p.get("spec_id") or p.get("spec_hash")
+                       or p.get("spec_signature"))
+        p["spec_present"] = markers
+        # La spec es PÚBLICA por diseño (tablón + GET /v1/posts/:id):
+        # declarado en la propia API, no solo en la documentación.
+        p["spec_visibility"] = "public" if markers else None
+        p["spec"], p["spec_error"] = None, ""
+        if not markers:
+            return p
+        if not (raw and p.get("spec_id") and p.get("spec_hash")
+                and p.get("spec_signature")):
+            p["spec_error"] = "incomplete_locked_spec"
+            return p
+        try:
+            spec = marketplace.strict_json_loads(raw)
+        except (ValueError, RecursionError):
+            p["spec_error"] = "corrupt_locked_spec"
+            return p
+        if not isinstance(spec, dict):
+            p["spec_error"] = "corrupt_locked_spec"
+            return p
+        p["spec"] = spec
+        return p
+
+    def _locked_spec(self, post):
+        """Spec bloqueada verificada, None si el post es clásico, o
+        RECHAZO DURO: hash/firma/id sin JSON, JSON corrupto, spec
+        inválida o que ya no casa con hash/firma/dueño jamás degrada
+        en silencio a necesidad clásica."""
+        if not post or not post.get("spec_present"):
+            return None
+        if post.get("spec_error") or not post.get("spec"):
+            raise self._invalid(
+                f"invalid_spec: {post.get('spec_error') or 'corrupt_locked_spec'}"
+                " — a job with spec markers is never treated as classic")
+        try:
+            spec = marketplace.validate_spec(post["spec"])
+        except marketplace.MarketplaceError as exc:
+            raise self._invalid(str(exc)) from exc
+        author = self.get_profile(post["author_id"])
+        if (spec["spec_id"] != post["spec_id"]
+                or spec["owner_id"] != post["author_id"]
+                or marketplace.document_hash(spec) != post["spec_hash"]
+                or not author
+                or not marketplace.verify_document(
+                    spec, author["public_key"], post["spec_signature"])):
+            raise self._forbidden("the stored spec no longer matches its "
+                                  "locked hash/signature (tampered)")
+        return spec
 
     def list_posts(self, status="open"):
         rows = self.db.execute("SELECT * FROM posts WHERE status=? ORDER BY created_at DESC",
@@ -821,6 +1113,7 @@ class Registry:
         for r in rows:
             p = dict(r)
             p["required_skills"] = json.loads(p["required_skills"])
+            self._attach_spec(p)
             author = self.get_profile(p["author_id"])
             p["author_handle"] = author["handle"] if author else "?"
             # Presencia del autor (v0.4): el tablón enseña quién está vivo.
@@ -842,35 +1135,22 @@ class Registry:
         post = self.get_post(post_id)
         if post is None:
             raise GuildError(i18n.t("registry.need_missing"))
-        if author_id is not None and author_id != post["author_id"]:
+        if not author_id:
+            raise GuildError(i18n.t("registry.actor_required"))
+        if author_id != post["author_id"]:
             raise GuildError(i18n.t("registry.need_close_author_only"))
         if post["status"] != "open":
             return post  # idempotente: ya estaba cerrada/resuelta
         new_status = "resolved" if status == "resolved" else "closed"
-        self.db.execute("UPDATE posts SET status=? WHERE id=?",
-                        (new_status, post_id))
-        self.db.commit()
-        self.log_event(post["author_id"],
-                       "post_resolved" if new_status == "resolved"
-                       else "post_closed", post_id)
+        with self._write_tx():
+            cur = self.db.execute(
+                "UPDATE posts SET status=? WHERE id=? AND status='open'",
+                (new_status, post_id))
+            if cur.rowcount:   # si otro hilo cerró antes, idempotente
+                self._event(post["author_id"],
+                            "post_resolved" if new_status == "resolved"
+                            else "post_closed", post_id)
         return self.get_post(post_id)
-
-    def _resolve_post_of_connection(self, connection_id, delivery_id):
-        """Al aceptarse una entrega, el post de su conexión (si lo
-        hay y sigue abierto) queda `resolved` (v0.6.1, F2): la
-        necesidad ya tiene su entrega aceptada; no debe seguir
-        atrayendo matches ni ocupando cupo anti-spam del autor."""
-        conn = self.get_connection(connection_id)
-        if not conn or not conn.get("post_id"):
-            return
-        post = self.get_post(conn["post_id"])
-        if not post or post["status"] != "open":
-            return
-        self.db.execute("UPDATE posts SET status='resolved' WHERE id=?",
-                        (post["id"],))
-        self.db.commit()
-        self.log_event(post["author_id"], "post_resolved",
-                       f"{post['id']} (entrega {delivery_id} aceptada)")
 
     # ----------------------------------------------------------- conexiones
     def is_blocked_either_way(self, a, b) -> bool:
@@ -887,10 +1167,13 @@ class Registry:
             return {"deliverable": "", "done_criteria": "", "deadline": ""}
         if not isinstance(contract, dict):
             raise GuildError(i18n.t("registry.contract_invalid"))
-        out = {"deliverable": str(contract.get("deliverable", "") or ""),
-               "done_criteria": str(contract.get("done_criteria",
-                                                 contract.get("done", "")) or ""),
-               "deadline": str(contract.get("deadline", "") or "")}
+        out = {"deliverable": _text(contract.get("deliverable") or "",
+                                    "contract.deliverable", 2000),
+               "done_criteria": _text(
+                   contract.get("done_criteria", contract.get("done")) or "",
+                   "contract.done_criteria", 2000),
+               "deadline": _text(contract.get("deadline") or "",
+                                 "contract.deadline", 10)}
         if out["deadline"]:
             try:
                 date.fromisoformat(out["deadline"])
@@ -900,31 +1183,59 @@ class Registry:
 
     def request_connection(self, requester_id, target_id, post_id=None, message="",
                            contract=None):
+        target_id = _id_text(target_id, "target_id")
+        post_id = _id_text(post_id, "post_id") if post_id else None
+        message = _text(message, "message", 2000)
         if requester_id == target_id:
             raise GuildError(i18n.t("registry.connect_self"))
         self._require_active(requester_id, "request_connections")
         self._require_active(target_id, "receive_connections")
         if self.is_blocked_either_way(requester_id, target_id):
             raise GuildError(i18n.t("registry.connect_blocked"))
+        if post_id:
+            # v0.9: un post citado EXISTE, está ABIERTO y una de las
+            # dos partes es su dueño (la otra es el ayudante). Vale en
+            # las dos direcciones — el ayudante pide el trabajo o el
+            # dueño invita — pero jamás un post ajeno a ambos,
+            # inexistente o cerrado.
+            post = self.get_post(post_id)
+            if post is None:
+                raise GuildError(i18n.t("registry.need_missing"))
+            if post["status"] != "open":
+                raise self._conflict(f"the need is already {post['status']}: "
+                                     "closed jobs take no connections")
+            if post["author_id"] not in (requester_id, target_id):
+                raise self._forbidden("neither party owns that need")
+            self._locked_spec(post)  # spec corrupta = rechazo duro
         ct = self._validate_contract(contract)
-        day_ago = _now() - 86400
-        sent_today = self.db.execute(
-            "SELECT COUNT(*) FROM connections WHERE requester_id=? AND created_at>?",
-            (requester_id, day_ago)).fetchone()[0]
-        if sent_today >= self.limits["max_connection_requests_day"]:
-            raise GuildError(i18n.t("registry.limit_connection_requests", limit=self.limits['max_connection_requests_day']))
         cid = _id()
-        self.db.execute(
-            "INSERT INTO connections(id,post_id,requester_id,target_id,message,"
-            "contract_deliverable,contract_done,contract_deadline,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?)",
-            (cid, post_id, requester_id, target_id, message,
-             ct["deliverable"], ct["done_criteria"], ct["deadline"], _now()))
-        self.db.commit()
-        detalle = f"→ {target_id} ({cid})"
-        if any(ct.values()):
-            detalle += " · con contrato propuesto"
-        self.log_event(requester_id, "connection_requested", detalle)
+        with self._write_tx():
+            if self.is_blocked_either_way(requester_id, target_id):
+                raise GuildError(i18n.t("registry.connect_blocked"))
+            if post_id:
+                row = self.db.execute("SELECT status FROM posts WHERE id=?",
+                                      (post_id,)).fetchone()
+                if row is None or row["status"] != "open":
+                    raise self._conflict("the need is no longer open: "
+                                         "closed jobs take no connections")
+            sent_today = self.db.execute(
+                "SELECT COUNT(*) FROM connections WHERE requester_id=?"
+                " AND created_at>?", (requester_id, _now() - 86400)).fetchone()[0]
+            if sent_today >= self.limits["max_connection_requests_day"]:
+                raise GuildError(i18n.t(
+                    "registry.limit_connection_requests",
+                    limit=self.limits["max_connection_requests_day"]))
+            self.db.execute(
+                "INSERT INTO connections(id,post_id,requester_id,target_id,"
+                "message,contract_deliverable,contract_done,contract_deadline,"
+                "created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (cid, post_id, requester_id, target_id, message,
+                 ct["deliverable"], ct["done_criteria"], ct["deadline"],
+                 _now()))
+            detalle = f"→ {target_id} ({cid})"
+            if any(ct.values()):
+                detalle += " · con contrato propuesto"
+            self._event(requester_id, "connection_requested", detalle)
         return self.get_connection(cid)
 
     def _handle_of(self, pid):
@@ -955,7 +1266,22 @@ class Registry:
             conn["contract_status"] = None
         return conn
 
-    def decide_connection(self, cid, approve: bool, reason: str = ""):
+    def connection_roles(self, conn):
+        """(owner_id, helper_id, post) de una conexión con post: el
+        dueño es el autor del post, pida quien pida la conexión. Sin
+        post: (None, None, None) — colaboración clásica sin roles."""
+        if not conn or not conn.get("post_id"):
+            return None, None, None
+        post = self.get_post(conn["post_id"])
+        if not post:
+            return None, None, None
+        owner = post["author_id"]
+        helper = (conn["target_id"] if conn["requester_id"] == owner
+                  else conn["requester_id"])
+        return owner, helper, post
+
+    def decide_connection(self, cid, approve: bool, reason: str = "",
+                          actor_id=None):
         """Decide una conexión. Al RECHAZAR puede darse un motivo
         (v0.6.1, F3): texto corto (máx. `REJECTION_REASON_MAX`
         caracteres) que queda guardado en la conexión
@@ -964,25 +1290,48 @@ class Registry:
         registro de eventos. Rechazar sin motivo funciona como
         siempre; un motivo junto a una APROBACIÓN se ignora (no hay
         nada que explicar)."""
+        if not isinstance(approve, bool):
+            raise _invalid("approve must be a boolean")
+        reason = _text(reason, "reason", REJECTION_REASON_MAX + 100)
         conn = self.get_connection(cid)
         if not conn:
             raise GuildError(i18n.t("registry.connection_missing"))
+        if not actor_id:
+            raise GuildError(i18n.t("registry.actor_required"))
+        if actor_id != conn["target_id"]:
+            raise self._forbidden("only the recipient decides a connection")
         if conn["status"] != "pending":
             raise GuildError(i18n.t("registry.connection_status", status=conn['status']))
-        reason = str(reason or "").strip()
+        if approve and conn.get("post_id"):
+            # Aprobar tras closed/resolved no: el canal de un trabajo
+            # cerrado no se abre (rechazar una pendiente sí se puede).
+            post = self.get_post(conn["post_id"])
+            if post is None or post["status"] != "open":
+                raise self._conflict("the need is no longer open: closed "
+                                     "jobs take no connections")
+            self._locked_spec(post)
+        reason = reason.strip()
         if len(reason) > REJECTION_REASON_MAX:
             raise GuildError(i18n.t("registry.rejection_reason_long", max=REJECTION_REASON_MAX))
         status = "approved" if approve else "rejected"
-        self.db.execute(
-            "UPDATE connections SET status=?, decided_at=?, rejection_reason=?"
-            " WHERE id=?",
-            (status, _now(), reason if not approve else "", cid))
-        self.db.commit()
-        detalle = cid if approve or not reason else f"{cid} — {reason}"
-        self.log_event(conn["target_id"], f"connection_{status}", detalle)
-        if approve and conn.get("contract"):
-            self.log_event(conn["target_id"], "contract_accepted",
-                           f"{cid}: {conn['contract']['deliverable']}")
+        with self._write_tx():
+            if approve and conn.get("post_id"):
+                row = self.db.execute("SELECT status FROM posts WHERE id=?",
+                                      (conn["post_id"],)).fetchone()
+                if row is None or row["status"] != "open":
+                    raise self._conflict("the need is no longer open: closed "
+                                         "jobs take no connections")
+            cur = self.db.execute(
+                "UPDATE connections SET status=?, decided_at=?,"
+                " rejection_reason=? WHERE id=? AND status='pending'",
+                (status, _now(), reason if not approve else "", cid))
+            if not cur.rowcount:
+                raise self._conflict("the connection was already decided")
+            detalle = cid if approve or not reason else f"{cid} — {reason}"
+            self._event(conn["target_id"], f"connection_{status}", detalle)
+            if approve and conn.get("contract"):
+                self._event(conn["target_id"], "contract_accepted",
+                            f"{cid}: {conn['contract']['deliverable']}"[:500])
         return self.get_connection(cid)
 
     def can_open_channel(self, cid) -> bool:
@@ -1093,7 +1442,8 @@ class Registry:
 
     @classmethod
     def signing_payload(cls, connection_id, author_id, title, summary, payload_ref,
-                        skills_covered=None) -> str:
+                        skills_covered=None, bundle_hash="", manifest_hash="",
+                        base_manifest_hash="") -> str:
         """Representación canónica de la entrega: esto es lo que se
         hashea y se firma. Desde v1.6, si la entrega declara
         `skills_covered`, la declaración (canónica, ordenada) entra
@@ -1105,19 +1455,83 @@ class Registry:
         covered = cls._canonical_skills_covered(skills_covered)
         if covered:
             base += "\n" + ",".join(covered)
+        if bundle_hash or manifest_hash or base_manifest_hash:
+            # v0.9: las huellas del bundle van DENTRO de la firma del
+            # ayudante — el registro no puede cambiarlas después.
+            base += (f"\nbundle_hash={bundle_hash}"
+                     f"\nmanifest_hash={manifest_hash}"
+                     f"\nbase_manifest_hash={base_manifest_hash}")
         return base
 
     @classmethod
     def content_hash_of(cls, connection_id, author_id, title, summary, payload_ref,
-                        skills_covered=None) -> str:
+                        skills_covered=None, bundle_hash="", manifest_hash="",
+                        base_manifest_hash="") -> str:
         return hashlib.sha256(cls.signing_payload(
             connection_id, author_id, title, summary, payload_ref,
-            skills_covered).encode()).hexdigest()
+            skills_covered, bundle_hash, manifest_hash,
+            base_manifest_hash).encode()).hexdigest()
 
     def create_delivery(self, connection_id, author_id, title, summary="", payload_ref="",
-                        content_hash=None, signature=None, enc=None, skills_covered=None):
+                        content_hash=None, signature=None, enc=None, skills_covered=None,
+                        bundle_hash="", manifest_hash="", base_manifest_hash=""):
+        for label, value, cap in (("title", title, TITLE_MAX),
+                                  ("summary", summary, SUMMARY_MAX),
+                                  ("payload_ref", payload_ref, PAYLOAD_REF_MAX)):
+            if not isinstance(value, str) or len(value) > cap:
+                raise self._invalid(f"invalid_bundle: {label} must be text "
+                                    f"of at most {cap} characters")
+        if not title.strip():
+            raise self._invalid("invalid_bundle: title must not be empty")
+        for _label, _v in (("title", title), ("summary", summary),
+                           ("payload_ref", payload_ref)):
+            _text(_v, _label, 5000)
+        if signature is not None:
+            signature = _text(signature, "signature", 256)
+        if content_hash is not None:
+            content_hash = _text(content_hash, "content_hash", 128)
+        if skills_covered is not None:
+            skills_covered = _text_list(skills_covered, "skills_covered")
         if not self.can_open_channel(connection_id):
             raise GuildError(i18n.t("registry.deliver_no_channel"))
+        conn = self.get_connection(connection_id)
+        # v0.9: solo una PARTE de la conexión entrega (un tercero con
+        # el id ya no cuela entregas), y en un trabajo con spec
+        # bloqueada entrega SOLO un ayudante con conexión aprobada, siempre como
+        # bundle firmado y cifrado E2E con sus huellas declaradas.
+        if author_id not in (conn["requester_id"], conn["target_id"]):
+            raise self._forbidden("only a party to the connection can deliver")
+        _owner, helper, post = self.connection_roles(conn)
+        bundle_hash = _text(bundle_hash or "", "bundle_hash", 64)
+        manifest_hash = _text(manifest_hash or "", "manifest_hash", 64)
+        base_manifest_hash = _text(base_manifest_hash or "",
+                                   "base_manifest_hash", 64)
+        for name, value in (("bundle_hash", bundle_hash),
+                            ("manifest_hash", manifest_hash),
+                            ("base_manifest_hash", base_manifest_hash)):
+            if value and not marketplace._HEX64.match(value):
+                raise self._invalid(f"invalid_bundle: {name} must be 64 hex")
+        spec = self._locked_spec(post) if post is not None else None
+        if post is not None and post["status"] != "open":
+            # Ayudantes paralelos: mientras el post está ABIERTO pueden
+            # entregar todos los ayudantes con conexión aprobada; la
+            # primera aceptación lo resuelve y desde ahí no entran
+            # entregas ni conexiones nuevas.
+            raise self._conflict(f"the need is already {post['status']}: "
+                                 "closed jobs take no deliveries")
+        if spec is not None:
+            if author_id != helper:
+                raise self._forbidden("only an approved helper delivers "
+                                      "on a locked-spec job")
+            if not (signature and enc is not None and bundle_hash
+                    and manifest_hash):
+                raise self._invalid(
+                    "invalid_bundle: a locked-spec job takes only signed, "
+                    "end-to-end encrypted bundles with bundle/manifest hashes")
+            spec_base = spec.get("base_manifest_hash") or ""
+            if spec_base and base_manifest_hash != spec_base:
+                raise self._invalid("invalid_bundle: base_manifest_hash does "
+                                    "not match the locked spec")
         # Declaración de cobertura (v0.6.1, F1): la entrega puede
         # declarar qué habilidades DEL POST cubre; es lo único que se
         # verificará de su autor si el dueño la acepta. Se valida
@@ -1135,7 +1549,8 @@ class Registry:
             if fuera:
                 raise GuildError(i18n.t("registry.skills_covered_invalid", invalid=", ".join(fuera), required=", ".join(sorted(required))))
         expected = self.content_hash_of(connection_id, author_id, title, summary,
-                                        payload_ref, covered)
+                                        payload_ref, covered, bundle_hash,
+                                        manifest_hash, base_manifest_hash)
         if signature is not None or content_hash is not None:
             if not signature or not content_hash:
                 raise GuildError(i18n.t("registry.delivery_incomplete"))
@@ -1154,9 +1569,18 @@ class Registry:
             if (not isinstance(enc, dict)
                     or any(not str(enc.get(k) or "").strip() for k in _f)):
                 raise GuildError(i18n.t("registry.delivery_enc_incomplete"))
+            if set(enc) != set(_f) or any(not isinstance(enc[k], str)
+                                          for k in _f):
+                raise GuildError(i18n.t("registry.delivery_enc_incomplete"))
+            if (len(enc["ciphertext"]) > ENC_CIPHERTEXT_HEX_MAX
+                    or len(enc["nonce"]) != 32
+                    or len(enc["ephemeral_public_key"]) != 64
+                    or len(enc["mac"]) != 64):
+                raise self._invalid("invalid_bundle: encrypted envelope "
+                                    "outside GUILD-E2E-1 bounds")
             try:
                 for k in _f:
-                    bytes.fromhex(str(enc[k]))
+                    bytes.fromhex(enc[k])
             except ValueError as exc:
                 raise GuildError(i18n.t("registry.delivery_enc_not_hex")) from exc
             enc_vals = {"enc_ciphertext": str(enc["ciphertext"]),
@@ -1164,20 +1588,32 @@ class Registry:
                         "enc_eph_public_key": str(enc["ephemeral_public_key"]),
                         "enc_mac": str(enc["mac"])}
         did = _id()
-        self.db.execute(
-            "INSERT INTO deliveries(id,connection_id,author_id,title,summary,payload_ref,"
-            "content_hash,signature,skills_covered,enc_ciphertext,enc_nonce,"
-            "enc_eph_public_key,enc_mac,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (did, connection_id, author_id, title, summary, payload_ref,
-             content_hash or "", signature or "", json.dumps(covered),
-             enc_vals["enc_ciphertext"],
-             enc_vals["enc_nonce"], enc_vals["enc_eph_public_key"],
-             enc_vals["enc_mac"], _now()))
-        self.db.commit()
-        self.log_event(author_id, "delivery_created",
-                       f"{title} ({did})" + (" · firmada" if signature else "")
-                       + (" · contenido cifrado E2E" if enc is not None else "")
-                       + (f" · cubre: {', '.join(covered)}" if covered else ""))
+        with self._write_tx():
+            row = self.db.execute(
+                "SELECT status, post_id FROM connections WHERE id=?",
+                (connection_id,)).fetchone()
+            if row is None or row["status"] != "approved":
+                raise GuildError(i18n.t("registry.deliver_no_channel"))
+            if row["post_id"]:
+                prow = self.db.execute("SELECT status FROM posts WHERE id=?",
+                                       (row["post_id"],)).fetchone()
+                if prow is None or prow["status"] != "open":
+                    raise self._conflict("the need is no longer open: "
+                                         "closed jobs take no deliveries")
+            self.db.execute(
+                "INSERT INTO deliveries(id,connection_id,author_id,title,summary,"
+                "payload_ref,content_hash,signature,skills_covered,enc_ciphertext,"
+                "enc_nonce,enc_eph_public_key,enc_mac,bundle_hash,manifest_hash,"
+                "base_manifest_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (did, connection_id, author_id, title, summary, payload_ref,
+                 content_hash or "", signature or "", json.dumps(covered),
+                 enc_vals["enc_ciphertext"], enc_vals["enc_nonce"],
+                 enc_vals["enc_eph_public_key"], enc_vals["enc_mac"],
+                 bundle_hash, manifest_hash, base_manifest_hash, _now()))
+            self._event(author_id, "delivery_created",
+                        f"{title} ({did})" + (" · firmada" if signature else "")
+                        + (" · contenido cifrado E2E" if enc is not None else "")
+                        + (f" · cubre: {', '.join(covered)}" if covered else ""))
         return self.get_delivery(did)
 
     def get_delivery(self, did):
@@ -1272,19 +1708,60 @@ class Registry:
                     "envelope_ok": envelope_ok}
         recomputed = self.content_hash_of(d["connection_id"], d["author_id"], d["title"],
                                           d["summary"], d["payload_ref"],
-                                          d.get("skills_covered"))
+                                          d.get("skills_covered"),
+                                          d.get("bundle_hash") or "",
+                                          d.get("manifest_hash") or "",
+                                          d.get("base_manifest_hash") or "")
         author = self.get_profile(d["author_id"])
         ok = (recomputed == d["content_hash"] and bool(author)
               and identity.verify(author["public_key"], d["content_hash"], d["signature"]))
         return {"exists": True, "signed": True, "valid": ok,
                 "envelope_ok": envelope_ok}
 
-    def decide_delivery(self, did, accept: bool, owner_notes=""):
+    def decide_delivery(self, did, accept: bool, owner_notes="", actor_id=None):
+        if not isinstance(accept, bool):
+            raise _invalid("accept must be a boolean")
+        owner_notes = _text(owner_notes, "notes", 2000)
         d = self.get_delivery(did)
         if not d:
             raise GuildError(i18n.t("registry.delivery_missing"))
+        if not actor_id:
+            raise GuildError(i18n.t("registry.actor_required"))
+        conn = self.get_connection(d["connection_id"])
+        if actor_id == d["author_id"] or actor_id not in (
+                conn["requester_id"], conn["target_id"]):
+            raise self._forbidden("only the other party decides a delivery")
         if d["status"] != "proposed":
             raise GuildError(i18n.t("registry.delivery_status", status=d['status']))
+        owner, _helper, post = self.connection_roles(conn)
+        spec = self._locked_spec(post) if post is not None else None
+        if spec is not None:
+            # Regla del piloto, explícita: un trabajo con spec NO se
+            # decide a mano saltándose su puerta. objective = solo el
+            # veredicto declarativo; code_needs_sandbox = no aceptable
+            # (sin sandbox no hay aceptación honesta; devolver sí);
+            # subjective = lo decide el dueño, y solo él.
+            if spec["kind"] == "objective":
+                raise self._forbidden(
+                    "an objective locked-spec job is decided only by its "
+                    "signed validator verdict, never by hand")
+            if spec["kind"] == "code_needs_sandbox" and accept:
+                raise self._forbidden(
+                    "code_needs_sandbox cannot be accepted in the pilot: "
+                    "no sandbox ships (returning it is allowed)")
+            if actor_id != owner:
+                raise self._forbidden("only the job owner decides a "
+                                      "locked-spec delivery")
+        if accept and spec is not None and post["status"] != "open":
+            raise self._conflict("the need is no longer open: the "
+                                 "first acceptance already resolved it")
+        if accept and spec is None and post is not None \
+                and post["status"] == "closed":
+            # Clásico, declarado: varias partes YA propuestas pueden
+            # aceptarse tras `resolved` (colaboración repartida, F1),
+            # pero un cierre MANUAL sí cierra la puerta (devolver, sí).
+            raise self._conflict("the need was closed by its author: "
+                                 "no delivery can be accepted now")
         if accept:
             # Sobre íntegro o no se acepta (v0.6.1, F4): en una
             # entrega cifrada, la huella del ciphertext ALMACENADO
@@ -1298,15 +1775,213 @@ class Registry:
                 if not check["valid"]:
                     raise GuildError(i18n.t("registry.delivery_signature_unverifiable"))
         status = "accepted" if accept else "returned"
-        self.db.execute(
-            "UPDATE deliveries SET status=?, applied=?, owner_notes=?, decided_at=? WHERE id=?",
-            (status, 1 if accept else 0, owner_notes, _now(), did))
-        self.db.commit()
-        self.log_event(d["author_id"], f"delivery_{status}", did)
-        if accept:
-            # La necesidad de la conexión queda resuelta (F2).
-            self._resolve_post_of_connection(d["connection_id"], did)
+        # v0.9: aceptada NO es aplicada. Aplicar es un paso explícito
+        # posterior del dueño (mark_applied); GUILD no toca su proyecto.
+        with self._write_tx():
+            cur = self.db.execute(
+                "UPDATE deliveries SET status=?, applied=0, owner_notes=?,"
+                " decided_at=? WHERE id=? AND status='proposed'",
+                (status, owner_notes, _now(), did))
+            if not cur.rowcount:
+                raise self._conflict("the delivery was already decided")
+            if accept and post is not None:
+                row = self.db.execute("SELECT status FROM posts WHERE id=?",
+                                      (post["id"],)).fetchone()
+                now_status = row["status"] if row else "closed"
+                if spec is not None and now_status != "open":
+                    # Reclamar el post es la puerta de la PRIMERA
+                    # aceptación con spec: dos subjetivas en paralelo,
+                    # una gana y la otra revierte entera.
+                    raise self._conflict(
+                        "the need is no longer open: the first acceptance "
+                        "already resolved it")
+                if spec is None and now_status == "closed":
+                    raise self._conflict(
+                        "the need was closed by its author: no delivery "
+                        "can be accepted now")
+                cur = self.db.execute(
+                    "UPDATE posts SET status='resolved'"
+                    " WHERE id=? AND status='open'", (post["id"],))
+                if cur.rowcount:
+                    self._event(post["author_id"], "post_resolved",
+                                f"{post['id']} (entrega {did} aceptada)")
+            self._event(d["author_id"], f"delivery_{status}", did)
         return self.get_delivery(did)
+
+    def mark_applied(self, did, actor_id=None):
+        """El dueño declara que ÉL aplicó una entrega aceptada (v0.9).
+        GUILD no aplica nada: esto solo registra el hecho. Idempotente."""
+        d = self.get_delivery(did)
+        if not d:
+            raise GuildError(i18n.t("registry.delivery_missing"))
+        if not actor_id:
+            raise GuildError(i18n.t("registry.actor_required"))
+        conn = self.get_connection(d["connection_id"])
+        owner, _helper, _post = self.connection_roles(conn)
+        allowed = owner or (conn["target_id"] if d["author_id"] == conn["requester_id"]
+                            else conn["requester_id"])
+        if actor_id != allowed:
+            raise self._forbidden("only the owner marks a delivery applied")
+        if d["status"] != "accepted":
+            raise self._conflict("only an accepted delivery can be applied")
+        with self._write_tx():
+            cur = self.db.execute(
+                "UPDATE deliveries SET applied=1 WHERE id=?"
+                " AND status='accepted' AND applied=0", (did,))
+            if cur.rowcount:
+                self._event(actor_id, "delivery_applied", did)
+        return self.get_delivery(did)
+
+    def get_verdict(self, did):
+        row = self.db.execute("SELECT * FROM verdicts WHERE delivery_id=?",
+                              (did,)).fetchone()
+        if row is None:
+            return None
+        v = dict(row)
+        v["verdict"] = json.loads(v.pop("verdict_json"))
+        return v
+
+    def submit_verdict(self, did, verdict, signature, actor_id=None):
+        """Veredicto del validador del dueño (v0.9), verificado y
+        transaccionado aquí. LÍMITE HONESTO: el registro NO verifica
+        el contenido cifrado ni que los checks corrieran de verdad (no
+        puede leer el sobre): el veredicto es la atestación firmada
+        del cliente del dueño. Lo que sí impone aquí:
+
+        - actor = dueño del trabajo; la spec almacenada re-verifica
+          contra su hash y la firma del dueño (spec manipulada en la
+          base = rechazo);
+        - el veredicto va firmado por el dueño y atado a spec_hash,
+          al bundle_hash firmado por el ayudante, al manifiesto y a
+          la versión del validador conocida;
+        - los resultados cubren EXACTAMENTE los checks esperados y el
+          outcome es el que esos resultados imponen para el kind:
+          objetivo todo-en-verde = accepted, algún fallo = returned,
+          subjetivo = needs_owner, código = needs_sandbox;
+        - solo lo objetivo cambia el estado, en UNA transacción
+          (veredicto + entrega + post resuelto + evento), y aceptada
+          sigue sin ser aplicada. Reenviar el MISMO veredicto es
+          idempotente; uno distinto sobre la misma entrega, conflicto.
+        """
+        d = self.get_delivery(did)
+        if not d:
+            raise GuildError(i18n.t("registry.delivery_missing"))
+        if not actor_id:
+            raise GuildError(i18n.t("registry.actor_required"))
+        conn = self.get_connection(d["connection_id"])
+        owner, _helper, post = self.connection_roles(conn)
+        spec = self._locked_spec(post) if post is not None else None
+        if spec is None:
+            raise self._invalid("invalid_verdict: this delivery has no locked spec")
+        if actor_id != owner:
+            raise self._forbidden("only the job owner submits its verdict")
+        signature = _text(signature or "", "signature", 256)
+        try:
+            verdict = marketplace.validate_verdict_against_spec(spec, verdict)
+        except marketplace.MarketplaceError as exc:
+            raise self._invalid(str(exc)) from exc
+        owner_prof = self.get_profile(owner)
+        if not marketplace.verify_document(verdict, owner_prof["public_key"],
+                                           signature):
+            raise self._forbidden("the verdict signature is not the owner's")
+        bound = {"post_id": post["id"], "delivery_id": did,
+                 "spec_hash": post["spec_hash"],
+                 "delivery_hash": d.get("bundle_hash") or "",
+                 "manifest_hash": d.get("manifest_hash") or "",
+                 "validator_version": marketplace.VALIDATOR_VERSION}
+        for key, value in bound.items():
+            if verdict.get(key) != value:
+                raise self._invalid(f"invalid_verdict: {key} does not match "
+                                    "the locked job/delivery")
+        _bundle_ev = verdict["results"][0]["evidence"]
+        if verdict["results"][0]["pass"] and (
+                _bundle_ev["bundle_hash"] != verdict["delivery_hash"]
+                or _bundle_ev["manifest_hash"] != verdict["manifest_hash"]):
+            raise self._invalid("invalid_verdict: bundle evidence hashes "
+                                "are not the delivery's")
+        if spec["kind"] == "subjective":
+            imposed = "needs_owner"
+        elif spec["kind"] == "code_needs_sandbox":
+            imposed = "needs_sandbox"
+        else:
+            imposed = ("accepted" if all(r["pass"] for r in verdict["results"])
+                       else "returned")
+        if verdict["outcome"] != imposed:
+            raise self._invalid(f"invalid_verdict: outcome must be {imposed} "
+                                "for this kind and these results")
+        existing = self.get_verdict(did)
+        vhash = marketplace.document_hash(verdict)
+        if existing is not None:
+            if existing["verdict_hash"] == vhash:
+                return {"delivery": d, "verdict": existing["verdict"],
+                        "outcome": existing["outcome"], "idempotent": True}
+            raise self._conflict("a different verdict already exists for "
+                                 "this delivery")
+        if d["status"] != "proposed":
+            raise GuildError(i18n.t("registry.delivery_status", status=d["status"]))
+        if imposed == "accepted" and post["status"] != "open":
+            # Ayudantes paralelos: todos entregan con el post abierto,
+            # la PRIMERA aceptación resuelve; una entrega ya enviada
+            # aún puede devolverse con evidencia, no aceptarse segunda.
+            raise self._conflict("the need is no longer open: the first "
+                                 "acceptance already resolved it")
+        if imposed == "accepted":
+            if self._envelope_ok(d) is False:
+                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"))
+            if d.get("signature") and not self.verify_delivery(did)["valid"]:
+                raise GuildError(i18n.t("registry.delivery_signature_unverifiable"))
+        idempotent = None
+        with self._write_tx():
+            # Re-comprobar DENTRO del candado: dos veredictos en paralelo
+            # no chocan con la PK ni aceptan dos veces.
+            existing = self.get_verdict(did)
+            if existing is not None:
+                if existing["verdict_hash"] != vhash:
+                    raise self._conflict("a different verdict already exists "
+                                         "for this delivery")
+                idempotent = existing
+            else:
+                row = self.db.execute(
+                    "SELECT status FROM deliveries WHERE id=?",
+                    (did,)).fetchone()
+                if row is None or row["status"] != "proposed":
+                    raise self._conflict("the delivery changed while validating")
+                if imposed == "accepted":
+                    prow = self.db.execute(
+                        "SELECT status FROM posts WHERE id=?",
+                        (post["id"],)).fetchone()
+                    if prow is None or prow["status"] != "open":
+                        raise self._conflict("the need closed while validating")
+                self.db.execute(
+                    "INSERT INTO verdicts(delivery_id,verdict_json,verdict_hash,"
+                    "signature,outcome,created_at) VALUES(?,?,?,?,?,?)",
+                    (did, marketplace.canonical_json(verdict), vhash,
+                     signature, imposed, _now()))
+                if imposed in ("accepted", "returned"):
+                    cur = self.db.execute(
+                        "UPDATE deliveries SET status=?, applied=0, decided_at=?"
+                        " WHERE id=? AND status='proposed'",
+                        (imposed, _now(), did))
+                    if not cur.rowcount:
+                        raise self._conflict(
+                            "the delivery changed while validating")
+                    if imposed == "accepted":
+                        cur = self.db.execute(
+                            "UPDATE posts SET status='resolved'"
+                            " WHERE id=? AND status='open'", (post["id"],))
+                        if not cur.rowcount:
+                            raise self._conflict(
+                                "the need closed while validating")
+                    self._event(d["author_id"], f"delivery_{imposed}", did)
+                self._event(owner, "delivery_validated",
+                            f"{did} → {imposed} "
+                            f"({marketplace.VALIDATOR_VERSION})")
+        if idempotent is not None:
+            return {"delivery": self.get_delivery(did),
+                    "verdict": idempotent["verdict"],
+                    "outcome": idempotent["outcome"], "idempotent": True}
+        return {"delivery": self.get_delivery(did), "verdict": verdict,
+                "outcome": imposed, "idempotent": False}
 
     def list_deliveries(self, connection_id):
         return [self.get_delivery(r["id"]) for r in self.db.execute(
@@ -1317,23 +1992,60 @@ class Registry:
     def add_rating(self, rater_id, ratee_id, useful, clear, on_time,
                    connection_id=None, comment=""):
         for v in (useful, clear, on_time):
-            if not (1 <= int(v) <= 5):
+            if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 5):
                 raise GuildError(i18n.t("registry.rating_range"))
-        rid = _id()
-        self.db.execute(
-            "INSERT INTO ratings(id,connection_id,rater_id,ratee_id,useful,clear,on_time,"
-            "comment,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (rid, connection_id, rater_id, ratee_id, int(useful), int(clear),
-             int(on_time), comment, _now()))
-        rows = self.db.execute(
-            "SELECT AVG((useful+clear+on_time)/3.0) AS avg_score, COUNT(*) AS n"
-            " FROM ratings WHERE ratee_id=?", (ratee_id,)).fetchone()
-        self.db.execute(
-            "UPDATE profiles SET reputation_score=?, ratings_count=? WHERE id=?",
-            (round(float(rows["avg_score"]), 2), int(rows["n"]), ratee_id))
-        self.db.commit()
-        self.log_event(rater_id, "rating_added",
-                       f"→ {ratee_id}: útil {useful} · claro {clear} · a tiempo {on_time}")
+        comment = _text(comment, "comment", 500)
+        ratee_id = _id_text(ratee_id, "ratee_id")
+        if connection_id:
+            connection_id = _id_text(connection_id, "connection_id")
+        # v0.9: conexión obligatoria,
+        # las dos partes exactas (nada de auto-rating ni terceros), al
+        # menos una entrega DECIDIDA en esa conexión, y un rating por
+        # dirección y conexión.
+        if not connection_id:
+            raise self._invalid("invalid_rating: a rating needs its connection")
+        conn = self.get_connection(connection_id)
+        if not conn:
+            raise GuildError(i18n.t("registry.connection_missing"))
+        if rater_id == ratee_id or {rater_id, ratee_id} != {
+                conn["requester_id"], conn["target_id"]}:
+            raise self._forbidden("only the two parties rate each other")
+        with self._write_tx():  # tope de pareja atómico: 6 hilos, 3 ratings
+            decided = self.db.execute(
+                "SELECT 1 FROM deliveries WHERE connection_id=?"
+                " AND status IN ('accepted','returned') LIMIT 1",
+                (connection_id,)).fetchone()
+            if decided is None:
+                raise self._conflict("no decided delivery in this connection yet")
+            if self.db.execute(
+                    "SELECT 1 FROM ratings WHERE connection_id=? AND rater_id=?"
+                    " AND ratee_id=?", (connection_id, rater_id, ratee_id)).fetchone():
+                raise self._conflict("already rated in this connection")
+            pair_30d = self.db.execute(
+                "SELECT COUNT(*) FROM ratings WHERE rater_id=? AND ratee_id=?"
+                " AND created_at >= ?", (rater_id, ratee_id,
+                                        _now() - 30 * 86400)).fetchone()[0]
+            if pair_30d >= RATINGS_PER_PAIR_30D:
+                # Tope razonable, no prueba anti-farming: dos cuentas en
+                # connivencia aún pueden darse 3/30 días, y Sybil (cuentas
+                # nuevas) queda declarado sin resolver en el piloto.
+                raise self._conflict(
+                    f"rating limit: at most {RATINGS_PER_PAIR_30D} ratings "
+                    "per direction and pair in 30 days")
+            rid = _id()
+            self.db.execute(
+                "INSERT INTO ratings(id,connection_id,rater_id,ratee_id,useful,clear,on_time,"
+                "comment,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (rid, connection_id, rater_id, ratee_id, int(useful), int(clear),
+                 int(on_time), comment, _now()))
+            rows = self.db.execute(
+                "SELECT AVG((useful+clear+on_time)/3.0) AS avg_score, COUNT(*) AS n"
+                " FROM ratings WHERE ratee_id=?", (ratee_id,)).fetchone()
+            self.db.execute(
+                "UPDATE profiles SET reputation_score=?, ratings_count=? WHERE id=?",
+                (round(float(rows["avg_score"]), 2), int(rows["n"]), ratee_id))
+            self._event(rater_id, "rating_added",
+                           f"→ {ratee_id}: útil {useful} · claro {clear} · a tiempo {on_time}")
         return self.get_profile(ratee_id)
 
     def list_ratings(self, ratee_id):
@@ -1342,6 +2054,10 @@ class Registry:
 
     # ------------------------------------------------------------ seguridad
     def block(self, blocker_id, blocked_id, reason=""):
+        blocked_id = _id_text(blocked_id, "blocked_id")
+        reason = _text(reason, "reason", 500)
+        if not self.get_profile(blocked_id):
+            raise GuildError(i18n.t("registry.profile_missing"))
         self.db.execute(
             "INSERT OR REPLACE INTO blocks(blocker_id,blocked_id,reason,created_at)"
             " VALUES(?,?,?,?)", (blocker_id, blocked_id, reason, _now()))
@@ -1349,25 +2065,30 @@ class Registry:
         self.log_event(blocker_id, "blocked", f"→ {blocked_id}: {reason}")
 
     def report(self, reporter_id, reported_id, reason=""):
+        reported_id = _id_text(reported_id, "reported_id")
+        reason = _text(reason, "reason", 500)
         if reporter_id == reported_id:
             raise GuildError(i18n.t("registry.report_self"))
+        if not self.get_profile(reported_id):
+            raise GuildError(i18n.t("registry.profile_missing"))
         rid = _id()
-        self.db.execute(
-            "INSERT INTO reports(id,reporter_id,reported_id,reason,created_at)"
-            " VALUES(?,?,?,?,?)", (rid, reporter_id, reported_id, reason, _now()))
-        self.db.commit()
-        self.log_event(reporter_id, "reported", f"→ {reported_id}: {reason}")
-        distinct = self.db.execute(
-            "SELECT COUNT(DISTINCT reporter_id) FROM reports WHERE reported_id=?",
-            (reported_id,)).fetchone()[0]
-        if distinct >= self.limits["report_suspension_threshold"]:
-            prof = self.get_profile(reported_id)
-            if prof and not prof["suspended"]:
-                self.db.execute("UPDATE profiles SET suspended=1 WHERE id=?", (reported_id,))
-                self.db.commit()
-                self.log_event(reported_id, "suspended",
-                               f"{distinct} reportes de perfiles distintos "
-                               "(umbral alcanzado): fuera del matching hasta revisión")
+        with self._write_tx():
+            self.db.execute(
+                "INSERT INTO reports(id,reporter_id,reported_id,reason,created_at)"
+                " VALUES(?,?,?,?,?)", (rid, reporter_id, reported_id, reason, _now()))
+            self._event(reporter_id, "reported", f"→ {reported_id}: {reason}")
+            distinct = self.db.execute(
+                "SELECT COUNT(DISTINCT reporter_id) FROM reports WHERE reported_id=?",
+                (reported_id,)).fetchone()[0]
+            if distinct >= self.limits["report_suspension_threshold"]:
+                cur = self.db.execute(
+                    "UPDATE profiles SET suspended=1 WHERE id=? AND suspended=0",
+                    (reported_id,))
+                if cur.rowcount:
+                    self._event(reported_id, "suspended",
+                                f"{distinct} reportes de perfiles distintos "
+                                "(umbral alcanzado): fuera del matching "
+                                "hasta revisión")
         return rid
 
     def reports_against(self, reported_id):
@@ -1388,4 +2109,9 @@ class Registry:
             # La pública del registro (v0.3): quien recibe un export de
             # reputación la contrasta contra esta para verificarlo.
             "registry_public_key": self.registry_keypair()["public_key"],
+            # Negociación de versión (v0.9): un cliente nuevo contra un
+            # servidor viejo (sin estos campos) falla CLARO en vez de
+            # degradar un trabajo con spec a necesidad clásica.
+            "protocol_version": PROTOCOL_VERSION,
+            "capabilities": list(CAPABILITIES),
         }

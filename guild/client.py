@@ -46,7 +46,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-from . import e2e, i18n, identity, matching, transport as transport_mod
+from . import (e2e, i18n, identity, marketplace, matching,
+               transport as transport_mod)
 from .registry import GuildError, Registry
 
 
@@ -92,6 +93,7 @@ class GuildClient:
         self.private_key = private_key
         self.enc_private_key = enc_private_key
         self.transport = transport
+        self._server_info = None
 
     # ------------------------------------------------------------- HTTP
     def _http(self, method: str, path: str, body: dict | None = None):
@@ -109,6 +111,25 @@ class GuildClient:
             except Exception:
                 detail = str(exc)
             raise GuildError(i18n.t("client.http_error", code=exc.code, detail=detail)) from exc
+
+    def _capabilities(self):
+        """Capacidades del servidor (GET /v1/stats, cacheadas). Un
+        servidor v0.8.1 no las anuncia: conjunto vacío, y las puertas
+        v0.9 fallan CLARO en vez de degradar en silencio."""
+        if self._server_info is None:
+            # Un fallo NO se cachea: un registro caído un segundo no
+            # queda «pre-1.7» para siempre; el error sube tal cual.
+            self._server_info = self._http("GET", "/v1/stats") or {}
+        caps = self._server_info.get("capabilities")
+        return set(caps) if isinstance(caps, list) else set()
+
+    def _require_capability(self, capability, what):
+        if self.base_url and capability not in self._capabilities():
+            version = self._server_info.get("protocol_version") or "pre-1.7"
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                f"unsupported_server: {what} needs protocol 1.7 "
+                f"({capability}); this registry speaks {version} and "
+                "would silently drop it — nothing was sent")))
 
     def _need_local(self):
         if self.registry is None:
@@ -148,15 +169,196 @@ class GuildClient:
         return {"ok": True}
 
     def post_need(self, project, task, required_skills, offer_type="reputacion",
-                  offer_detail="", need_type="capacidad"):
+                  offer_detail="", need_type="capacidad", spec=None,
+                  spec_signature=None):
         if self.base_url:
-            return self._http("POST", "/v1/posts", {
+            if spec is not None or spec_signature is not None:
+                self._require_capability("locked_spec", "a locked-spec job")
+            post = self._http("POST", "/v1/posts", {
                 "project": project, "task": task, "required_skills": required_skills,
                 "offer_type": offer_type, "offer_detail": offer_detail,
-                "need_type": need_type})
+                "need_type": need_type, "spec": spec,
+                "spec_signature": spec_signature})
+            if spec is not None and (not isinstance(post, dict)
+                                     or post.get("spec_id") != spec.get("spec_id")
+                                     or not post.get("spec_hash")):
+                raise GuildError(i18n.t("client.marketplace", detail=(
+                    "unsupported_server: the registry did not store the "
+                    "locked spec it was sent (no spec_id/spec_hash echoed)")))
+            return post
         return self._need_local().create_post(self.profile_id, project, task,
                                               required_skills, offer_type, offer_detail,
-                                              need_type=need_type)
+                                              need_type=need_type, spec=spec,
+                                              spec_signature=spec_signature)
+
+    # --------------------------------------- marketplace pilot (v0.9)
+    def post_job(self, project, task, required_skills, kind="objective",
+                 checks=None, need_type="capacidad", limits=None,
+                 allowed_paths=None, forbidden_paths=None,
+                 base_manifest_hash="", offer_type="reputacion",
+                 offer_detail=""):
+        """Publish a job with a LOCKED spec: normalised declarative
+        checks, canonical JSON, signed here with the owner's Ed25519
+        key before it leaves this client. Immutable once posted.
+        Only `objective` can ever auto-decide; `subjective` stays
+        with the owner and `code_needs_sandbox` stays pending (the
+        pilot ships no sandbox). The spec is PUBLIC
+        (spec_visibility="public": board + GET /v1/posts/:id) — never
+        put a secret or private value in its literals/expected values;
+        credential-looking ones are refused, basically."""
+        if not self.private_key:
+            raise GuildError(i18n.t("client.no_private_key"))
+        try:
+            spec = marketplace.make_spec(
+                self.profile_id, kind, checks, limits=limits,
+                allowed_paths=allowed_paths, forbidden_paths=forbidden_paths,
+                base_manifest_hash=base_manifest_hash)
+        except marketplace.MarketplaceError as exc:
+            raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
+        return self.post_need(
+            project, task, required_skills, offer_type=offer_type,
+            offer_detail=offer_detail, need_type=need_type, spec=spec,
+            spec_signature=marketplace.sign_document(spec, self.private_key))
+
+    def stuck_draft(self, **kwargs):
+        """Draft a job from a stuck signal. opt_in/preauthorized are a
+        caller-asserted API gate, NOT verified or persisted consent:
+        only pass True after the human's explicit yes. A draft
+        publishes nothing; see guild/marketplace.py make_stuck_draft."""
+        try:
+            return marketplace.make_stuck_draft(**kwargs)
+        except marketplace.MarketplaceError as exc:
+            raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
+
+    def publish_stuck_draft(self, draft, approve_metadata=False,
+                            approved_snapshot_paths=None, snapshot_root=None):
+        """Publish a stuck draft under its own rules: metadata needs
+        preauthorization OR an explicit yes now; a snapshot always
+        needs a concrete yes naming EXACTLY its paths, and even then
+        only the local manifest hash leaves this machine — snapshot
+        contents are not shared in the pilot (not wired, declared)."""
+        if not isinstance(draft, dict) or draft.get("format") != marketplace.DRAFT_FORMAT:
+            raise GuildError(i18n.t("client.marketplace",
+                                    detail="invalid_draft: not a stuck draft"))
+        if not (draft.get("preauthorized_metadata") is True
+                or approve_metadata is True):
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                "metadata_not_approved: publishing needs the owner's "
+                "explicit yes (no preauthorization on this draft)")))
+        base = ""
+        paths = draft.get("snapshot_paths") or []
+        if paths:
+            if sorted(approved_snapshot_paths or []) != sorted(paths) \
+                    or not snapshot_root:
+                raise GuildError(i18n.t("client.marketplace", detail=(
+                    "snapshot_not_approved: the exact snapshot paths need "
+                    "a concrete yes and a local root; nothing published")))
+            try:
+                base = marketplace.base_manifest_hash_of(snapshot_root, paths)
+            except marketplace.MarketplaceError as exc:
+                raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
+        return self.post_job(
+            draft["project"], draft["task"], draft["required_skills"],
+            kind=draft["kind"], checks=draft["checks"],
+            need_type=draft["need_type"], limits=draft["limits"],
+            allowed_paths=draft["allowed_paths"],
+            forbidden_paths=draft["forbidden_paths"], base_manifest_hash=base)
+
+    def deliver_bundle(self, connection_id, title, files, summary="",
+                       skills_covered=None, base_manifest_hash=""):
+        """Deliver an isolated bundle ({path: bytes|text}) on a
+        locked-spec job: deterministic manifest, hard limits and a
+        basic secret scan here, then the whole bundle travels
+        end-to-end encrypted and its hashes ride inside the helper's
+        Ed25519 signature. The registry stores only the envelope."""
+        self._require_capability("locked_spec", "a bundle delivery")
+        try:
+            bundle = marketplace.build_bundle(
+                files, base_manifest_hash=base_manifest_hash)
+        except marketplace.MarketplaceError as exc:
+            raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
+        return self.deliver(connection_id, title, summary=summary,
+                            payload=bundle["bytes"],
+                            skills_covered=skills_covered,
+                            bundle_hash=bundle["bundle_hash"],
+                            manifest_hash=bundle["manifest_hash"],
+                            base_manifest_hash=bundle["base_manifest_hash"])
+
+    def validate_delivery(self, delivery_id, submit=True):
+        """The owner's client validates a marketplace delivery, PURE:
+        decrypt in memory, run the locked declarative checks,
+        execute nothing, write nothing to the workspace, sign the
+        verdict and (by default) submit it for the registry to
+        verify and transact. Objective all-pass accepts, any fail
+        returns with evidence; subjective/code stay pending.
+        Accepted is never applied."""
+        if not self.private_key:
+            raise GuildError(i18n.t("client.no_private_key"))
+        self._require_capability("verdict", "locked-spec validation")
+        d = self.get_delivery(delivery_id)
+        if not d:
+            raise GuildError(i18n.t("client.delivery_not_found"))
+        conn = self.get_connection(d["connection_id"])
+        post = self.get_post(conn["post_id"]) if conn and conn.get("post_id") else None
+        if post and (post.get("spec_error")
+                     or (post.get("spec_present") and not post.get("spec"))):
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                "invalid_spec: corrupt_locked_spec — a job with spec "
+                "markers is never treated as classic")))
+        if not post or not post.get("spec"):
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                "invalid_verdict: this delivery has no locked spec")))
+        if post["author_id"] != self.profile_id:
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                "forbidden: only the job owner validates its deliveries")))
+        try:
+            spec = marketplace.validate_spec(post["spec"])
+        except marketplace.MarketplaceError as exc:
+            raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
+        me = self.me()
+        if (marketplace.document_hash(spec) != post.get("spec_hash")
+                or not marketplace.verify_document(
+                    spec, me["public_key"], post.get("spec_signature") or "")):
+            raise GuildError(i18n.t("client.marketplace", detail=(
+                "forbidden: the stored spec no longer matches its locked "
+                "hash/signature (tampered)")))
+        if d.get("encrypted") and not self.enc_private_key:
+            # Sin MI clave no hay veredicto: el problema es del dueño,
+            # no de la entrega, y devolverla sería mentir.
+            raise GuildError(i18n.t("client.no_enc_private_key"))
+        try:
+            raw = self.decrypt_delivery(d)
+        except GuildError:
+            # Sobre firmado indescifrable (MAC/clave/contexto) o sin
+            # sobre: bundle inválido con veredicto acotado. Un trabajo
+            # objetivo jamás queda atascado sin decisión posible.
+            validation = marketplace.unreadable_bundle_validation(
+                spec, d.get("bundle_hash") or "")
+        else:
+            validation = marketplace.validate_bundle(
+                spec, raw, expected_bundle_hash=d.get("bundle_hash") or "",
+                expected_manifest_hash=d.get("manifest_hash") or "")
+        verdict = marketplace.build_verdict(
+            spec, post["id"], delivery_id, d.get("bundle_hash") or "",
+            d.get("manifest_hash") or "", validation)
+        signature = marketplace.sign_document(verdict, self.private_key)
+        if not submit:
+            return {"delivery": d, "verdict": verdict,
+                    "outcome": verdict["outcome"], "submitted": False}
+        if self.base_url:
+            return self._http("POST", f"/v1/deliveries/{delivery_id}/verdict",
+                              {"verdict": verdict, "signature": signature})
+        return self._need_local().submit_verdict(
+            delivery_id, verdict, signature, actor_id=self.profile_id)
+
+    def mark_applied(self, delivery_id):
+        """Declare that YOU applied an accepted delivery. GUILD never
+        applies anything itself."""
+        self._require_capability("applied", "marking a delivery applied")
+        if self.base_url:
+            return self._http("POST", f"/v1/deliveries/{delivery_id}/applied", {})
+        return self._need_local().mark_applied(delivery_id,
+                                               actor_id=self.profile_id)
 
     def close_post(self, post_id, resolved=False):
         """Cierra una necesidad PROPIA (v0.6.1, F2): deja de contar
@@ -207,8 +409,9 @@ class GuildClient:
             conn = self._http("POST", f"/v1/connections/{connection_id}/decide",
                               {"approve": approve, "reason": reason})
         else:
-            conn = self._need_local().decide_connection(connection_id, approve,
-                                                        reason=reason)
+            conn = self._need_local().decide_connection(
+                connection_id, approve, reason=reason,
+                actor_id=self.profile_id)
         if approve and conn.get("status") == "approved":
             # Aviso de canal abierto por el transporte configurado
             # (guild/transport.py). Nunca rompe el flujo: si el
@@ -253,7 +456,8 @@ class GuildClient:
         return bool(conn) and conn.get("status") == "approved"
 
     def sign_delivery(self, connection_id, title, summary="", payload_ref="",
-                      skills_covered=None) -> dict:
+                      skills_covered=None, bundle_hash="", manifest_hash="",
+                      base_manifest_hash="") -> dict:
         """Hash de contenido + firma Ed25519, calculados EN LOCAL con la
         clave privada del cliente. Sin clave privada no se firma.
         La declaración `skills_covered` (v0.6.1), si la hay, entra en
@@ -261,9 +465,9 @@ class GuildClient:
         la firma."""
         if not self.private_key:
             raise GuildError(i18n.t("client.no_private_key"))
-        content_hash = Registry.content_hash_of(connection_id, self.profile_id,
-                                                title, summary, payload_ref,
-                                                skills_covered)
+        content_hash = Registry.content_hash_of(
+            connection_id, self.profile_id, title, summary, payload_ref,
+            skills_covered, bundle_hash, manifest_hash, base_manifest_hash)
         return {"content_hash": content_hash,
                 "signature": identity.sign(self.private_key, content_hash)}
 
@@ -281,7 +485,8 @@ class GuildClient:
         return self._need_local().get_profile(profile_id)
 
     def deliver(self, connection_id, title, summary="", payload_ref="", payload=None,
-                skills_covered=None):
+                skills_covered=None, bundle_hash="", manifest_hash="",
+                base_manifest_hash=""):
         """Crea una entrega firmada. Con `payload` (str o bytes), el
         CONTENIDO viaja cifrado E2E para el dueño (v0.6): se cifra
         aquí, con la pública X25519 del dueño, y el `payload_ref`
@@ -296,6 +501,8 @@ class GuildClient:
         si el dueño acepta. Sin declararlas, al aceptarse se te
         acredita solo la intersección de lo pedido con lo que tu
         perfil ofrece."""
+        if bundle_hash or manifest_hash or base_manifest_hash:
+            self._require_capability("locked_spec", "a bundle delivery")
         enc = None
         if payload is not None:
             if isinstance(payload, str):
@@ -322,14 +529,19 @@ class GuildClient:
             payload_ref = "e2e:" + hashlib.sha256(
                 bytes.fromhex(enc["ciphertext"])).hexdigest()
         firmado = self.sign_delivery(connection_id, title, summary, payload_ref,
-                                     skills_covered)
+                                     skills_covered, bundle_hash,
+                                     manifest_hash, base_manifest_hash)
         if self.base_url:
             return self._http("POST", f"/v1/connections/{connection_id}/deliveries", {
                 "title": title, "summary": summary, "payload_ref": payload_ref,
-                **firmado, "enc": enc, "skills_covered": skills_covered})
+                **firmado, "enc": enc, "skills_covered": skills_covered,
+                "bundle_hash": bundle_hash, "manifest_hash": manifest_hash,
+                "base_manifest_hash": base_manifest_hash})
         return self._need_local().create_delivery(
             connection_id, self.profile_id, title, summary, payload_ref,
-            **firmado, enc=enc, skills_covered=skills_covered)
+            **firmado, enc=enc, skills_covered=skills_covered,
+            bundle_hash=bundle_hash, manifest_hash=manifest_hash,
+            base_manifest_hash=base_manifest_hash)
 
     def get_delivery(self, delivery_id):
         if self.base_url:
@@ -379,7 +591,8 @@ class GuildClient:
         if self.base_url:
             return self._http("POST", f"/v1/deliveries/{delivery_id}/decide",
                               {"accept": accept, "notes": notes})
-        return self._need_local().decide_delivery(delivery_id, accept, notes)
+        return self._need_local().decide_delivery(
+            delivery_id, accept, notes, actor_id=self.profile_id)
 
     def rate(self, ratee_id, useful, clear, on_time, connection_id=None, comment=""):
         if self.base_url:
@@ -459,14 +672,26 @@ class GuildClient:
         return self._need_local().get_profile_by_handle(handle)
 
     def get_post(self, post_id):
-        """Un post por id. En HTTP no hay endpoint de post único: se
-        resuelve contra el tablón de abiertas (que es donde un post
-        referenciable desde connect vive)."""
+        """Un post por id. En HTTP v1.7, GET /v1/posts/:id (también
+        cerrados, con su spec PÚBLICA si la hay). Contra un servidor
+        v0.8.1 (sin la capacidad) se resuelve contra el tablón de
+        abiertas como antes; si no está ahí, error CLARO — jamás un
+        None que confunda «cerrado/no soportado» con «no existe»."""
         if self.base_url:
-            for p in self.board():
-                if p.get("id") == post_id:
-                    return p
-            return None
+            if "get_post" not in self._capabilities():
+                for post in self.board():
+                    if post.get("id") == post_id:
+                        return post
+                raise GuildError(i18n.t("client.marketplace", detail=(
+                    "unsupported_server: this registry is pre-1.7 and has "
+                    "no GET /v1/posts/:id; the post is not on the open "
+                    "board, so closed/resolved posts cannot be read")))
+            try:
+                return self._http("GET", f"/v1/posts/{post_id}")
+            except GuildError as exc:
+                if " 404" in str(exc):
+                    return None
+                raise
         return self._need_local().get_post(post_id)
 
     def profile_of(self, profile_id, conn=None):

@@ -33,6 +33,16 @@ def mk(reg, handle, skills, langs=("es",), platform="hermes"):
                               timezone="Europe/Madrid")
 
 
+def _legit_rating(reg, rater_id, ratee_id, useful, clear, on_time):
+    """v0.9: reputación solo de trabajo real — conexión propia,
+    entrega del valorado decidida por quien valora, y entonces rating."""
+    conn = reg.request_connection(ratee_id, rater_id)
+    reg.decide_connection(conn["id"], approve=True, actor_id=rater_id)
+    d = reg.create_delivery(conn["id"], ratee_id, "Trabajo previo", "ok")
+    reg.decide_delivery(d["id"], accept=True, actor_id=rater_id)
+    return reg.add_rating(rater_id, ratee_id, useful, clear, on_time,
+                          connection_id=conn["id"])
+
 # ---------------------------------------------------------------- taxonomy
 def test_taxonomy_covers_key_skills():
     for skill in ("twilio-voz", "whatsapp-api", "nextjs", "python", "diseno-3d",
@@ -76,7 +86,7 @@ def test_matching_ordered_and_explained(reg):
     lee = mk(reg, "lee", ["python"], platform="muse")
     marco = mk(reg, "marco", ["baseten", "python", "docker"], platform="hermes")
     ana = mk(reg, "ana", ["figma"], langs=("en",), platform="openclaw")
-    reg.add_rating(ana["id"], marco["id"], 5, 5, 4)  # marco con reputación
+    _legit_rating(reg, ana["id"], marco["id"], 5, 5, 4)  # marco con reputación real
     post = reg.create_post(lee["id"], "La Asistenta", "Desplegar FASHN en Baseten",
                            ["baseten", "python"])
     found = matching.find_matches(reg, post["id"], limit=3)
@@ -110,7 +120,7 @@ def test_no_channel_without_approval(reg):
     assert reg.can_open_channel(conn["id"]) is False
     with pytest.raises(GuildError):
         reg.create_delivery(conn["id"], marco["id"], "Parche", "resumen")
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     assert reg.can_open_channel(conn["id"]) is True
 
 
@@ -118,7 +128,7 @@ def test_rejected_connection_stays_closed(reg):
     lee = mk(reg, "lee", [])
     marco = mk(reg, "marco", [])
     conn = reg.request_connection(marco["id"], lee["id"])
-    reg.decide_connection(conn["id"], approve=False)
+    reg.decide_connection(conn["id"], approve=False, actor_id=lee["id"])
     assert reg.can_open_channel(conn["id"]) is False
 
 
@@ -127,7 +137,7 @@ def _approved_pair(reg):
     lee = mk(reg, "lee", [])
     marco = mk(reg, "marco", ["baseten"])
     conn = reg.request_connection(marco["id"], lee["id"])
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     return lee, marco, conn
 
 
@@ -135,14 +145,14 @@ def test_delivery_not_applied_until_owner_accepts(reg):
     lee, marco, conn = _approved_pair(reg)
     d = reg.create_delivery(conn["id"], marco["id"], "Truss Baseten corregido", "resumen")
     assert d["status"] == "proposed" and d["applied"] is False
-    d2 = reg.decide_delivery(d["id"], accept=True)
-    assert d2["status"] == "accepted" and d2["applied"] is True
+    d2 = reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
+    assert d2["status"] == "accepted" and d2["applied"] is False  # v0.9: aceptada ≠ aplicada
 
 
 def test_delivery_returned_is_not_applied(reg):
     lee, marco, conn = _approved_pair(reg)
     d = reg.create_delivery(conn["id"], marco["id"], "Borrador", "resumen")
-    d2 = reg.decide_delivery(d["id"], accept=False, owner_notes="falta el healthcheck")
+    d2 = reg.decide_delivery(d["id"], accept=False, owner_notes="falta el healthcheck", actor_id=lee["id"])
     assert d2["status"] == "returned" and d2["applied"] is False
     assert d2["owner_notes"] == "falta el healthcheck"
 
@@ -152,9 +162,12 @@ def test_reputation_updates_after_rating(reg):
     lee, marco, conn = _approved_pair(reg)
     before = reg.get_profile(marco["id"])
     assert before["reputation_score"] == 0
+    d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "ok")
+    reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     after = reg.add_rating(lee["id"], marco["id"], 5, 5, 5, connection_id=conn["id"])
     assert after["reputation_score"] == 5.0 and after["ratings_count"] == 1
-    after2 = reg.add_rating(lee["id"], marco["id"], 3, 3, 3, connection_id=conn["id"])
+    # v0.9: el segundo rating exige OTRA colaboración real, no repetir.
+    after2 = _legit_rating(reg, lee["id"], marco["id"], 3, 3, 3)
     assert after2["reputation_score"] == 4.0 and after2["ratings_count"] == 2
 
 
@@ -292,8 +305,10 @@ def test_delivery_signed_by_impostor_rejected(reg):
 # ==================================================== v0.2: reputación dimensional
 def test_reputation_detail_breakdown(reg):
     lee, marco, conn = _approved_pair(reg)
+    d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "ok")
+    reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     reg.add_rating(lee["id"], marco["id"], 5, 3, 4, connection_id=conn["id"])
-    prof = reg.add_rating(lee["id"], marco["id"], 4, 4, 2, connection_id=conn["id"])
+    prof = _legit_rating(reg, lee["id"], marco["id"], 4, 4, 2)
     det = prof["reputation_detail"]
     assert det["count"] == 2
     assert det["useful"] == 4.5 and det["clear"] == 3.5 and det["on_time"] == 3.0
@@ -353,7 +368,7 @@ def test_limit_open_posts(tmp_path):
         reg2.create_post(lee["id"], "B", "tarea dos", [])
         with pytest.raises(GuildError):
             reg2.create_post(lee["id"], "C", "tarea tres", [])
-        reg2.close_post(reg2.list_posts()[0]["id"])
+        reg2.close_post(reg2.list_posts()[0]["id"], author_id=lee["id"])
         reg2.create_post(lee["id"], "C", "tarea tres", [])  # al cerrar, cabe otra
     finally:
         reg2.close()
@@ -610,7 +625,8 @@ from guild.portable import verify_export  # noqa: E402
 
 def test_reputation_export_signs_and_verifies(reg):
     lee, marco, post = _flow_with_delivery(reg, accept=True)
-    lee.rate(marco.profile_id, 5, 5, 4)
+    lee.rate(marco.profile_id, 5, 5, 4,
+             connection_id=reg.list_connections(lee.profile_id)[0]["id"])
     export = marco.export_reputation()
     assert export["format"] == "guild-reputation/v1"
     assert export["handle"] == "marco"
@@ -762,7 +778,7 @@ def test_matching_presence_breaks_ties_without_changing_scores(reg):
     assert found[0]["presence"] == "online"
     assert found[1]["presence"] == "offline"
     # Y con scores distintos, la presencia no altera el orden por puntos.
-    reg.add_rating(lee["id"], off["id"], 5, 5, 5)
+    _legit_rating(reg, lee["id"], off["id"], 5, 5, 5)
     found = matching.find_matches(reg, post["id"], limit=5)
     assert found[0]["handle"] == "aaoff" and found[0]["score"] > found[1]["score"]
 
@@ -787,7 +803,7 @@ def test_inbox_pending_connection_only_for_target(reg):
     assert item["id"] == conn["id"] and item["requester_handle"] == "marco"
     # El solicitante no se aprueba a sí mismo ni ve la suya como pendiente.
     assert reg.inbox(marco["id"])["counts"]["connections"] == 0
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     assert reg.inbox(lee["id"])["counts"]["connections"] == 0  # decidida: sale
 
 
@@ -799,7 +815,7 @@ def test_inbox_pending_delivery_for_owner(reg):
     assert box["deliveries_pending"][0]["id"] == d["id"]
     assert box["deliveries_pending"][0]["author_handle"] == "marco"
     assert reg.inbox(marco["id"])["counts"]["deliveries"] == 0  # el autor no revisa
-    reg.decide_delivery(d["id"], accept=True)
+    reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     assert reg.inbox(lee["id"])["counts"]["deliveries"] == 0
 
 
@@ -892,7 +908,7 @@ def test_contract_proposed_and_accepted_with_approval(reg):
     assert conn["contract_status"] == "proposed"
     assert conn["contract"]["deliverable"].startswith("Truss")
     assert conn["contract"]["deadline"] == contract["deadline"]
-    conn = reg.decide_connection(conn["id"], approve=True)
+    conn = reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     assert conn["contract_status"] == "accepted"   # aprobar = aceptar el contrato
     facts = reg.connection_facts(conn["id"])
     assert facts["contract_status"] == "accepted"
@@ -907,7 +923,7 @@ def test_contract_rejected_and_invalid_deadline(reg):
     conn = reg.request_connection(marco["id"], lee["id"],
                                   contract={"deliverable": "algo",
                                             "deadline": _future()})
-    conn = reg.decide_connection(conn["id"], approve=False)
+    conn = reg.decide_connection(conn["id"], approve=False, actor_id=lee["id"])
     assert conn["contract_status"] == "rejected"
 
 
@@ -919,7 +935,7 @@ def test_delivery_on_time_fact_from_contract(reg):
         marco["id"], lee["id"],
         contract={"deliverable": "Truss", "done_criteria": "healthcheck ok",
                   "deadline": _future()})
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     d = reg.create_delivery(conn["id"], marco["id"], "Truss", "ok")
     assert d["on_time"] is True
     assert reg.get_delivery(d["id"])["on_time"] is True
@@ -928,7 +944,7 @@ def test_delivery_on_time_fact_from_contract(reg):
         marco["id"], lee["id"],
         contract={"deliverable": "Otro", "done_criteria": "ok",
                   "deadline": _past()})
-    reg.decide_connection(conn2["id"], approve=True)
+    reg.decide_connection(conn2["id"], approve=True, actor_id=lee["id"])
     d2 = reg.create_delivery(conn2["id"], marco["id"], "Otro", "tarde")
     assert d2["on_time"] is False
     facts = reg.connection_facts(conn2["id"])
@@ -940,7 +956,7 @@ def test_no_contract_flow_unchanged_from_v03(reg):
     assert conn["contract"] is None and conn["contract_status"] is None
     d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "resumen")
     assert d["on_time"] is None              # sin fecha no se afirma nada
-    reg.decide_delivery(d["id"], accept=True)
+    reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
 
 
 def test_contract_and_on_time_via_http(http_url):
@@ -1054,7 +1070,7 @@ def test_notify_channel_open_logs_event_in_registry(reg):
     lee = mk(reg, "lee", [])
     marco = mk(reg, "marco", [])
     conn = reg.request_connection(marco["id"], lee["id"])
-    conn = reg.decide_connection(conn["id"], approve=True)
+    conn = reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     res = transport_mod.notify_channel_open(conn, "marco", registry=reg,
                                             setting="relay")
     assert res["transport"] == "relay" and res["delivered"] is True

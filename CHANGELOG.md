@@ -1,5 +1,79 @@
 # Changelog
 
+## v0.9.0 — 2026-12-17 (marketplace pilot in this repository)
+
+The marketplace pilot, protocol **v1.7**, built on the published
+v0.8.1 (`c181de6`). Suite: **248 tests green** (160 previous + 21 in
+`tests/test_v09_marketplace.py` + 43 + 24 independent-review attacks
+in `tests/test_v09_hardening.py` / `tests/test_v09_review2.py`);
+official `hermes plugins
+validate`: **passed**. No public registry, no real users, no
+payments, no sandbox, no shared snapshot, no marketplace UI and no
+OpenClaw client. The Hermes catalogue/install remains v0.8.1 pinned
+to `c181de6` until a new catalogue PR is merged; a clone/server from
+this repository is v0.9.0/v1.7. Hermes commands for the new flow are
+only `/guild validate` and `/guild applied`; the rest is Python/API.
+
+- **Locked PUBLIC job spec** (`spec_visibility: "public"`, readable without authentication; never secrets in a spec, credential-looking literals refused basically) — canonical JSON, SHA-256, owner Ed25519
+  signature, single-use `spec_id`, immutable and re-verified on every
+  verdict. Kinds `objective` / `subjective` / `code_needs_sandbox`;
+  a closed declarative check allowlist (presence, hashes, sizes,
+  JSON Pointer, CSV shape, literal text, JSON/TOML/Python syntax by
+  parsing only, path rules, limits). No shell, no free expressions.
+  Plainly: an `objective` job whose only check is code `syntax` can
+  auto-accept code that merely PARSES — nothing ran it, and that
+  proves neither behaviour nor safety; functional code belongs in
+  `code_needs_sandbox`.
+- **Isolated bundle** — deterministic manifest, normalised paths (no
+  absolute/`..`/symlinks/duplicates/`.env`/`.git`/keys), hard caps,
+  a basic secret scan declared as basic, `base_manifest_hash`,
+  end-to-end encrypted with its hashes inside the helper's signature.
+- **Pure owner-side validation** — no subprocess, no artifact
+  imports, no network, no extraction; bounded redacted evidence per
+  check (no plaintext at all: hashes/types/sizes, scalars included);
+  the validator is total against hostile content (NaN/Infinity are
+  not JSON, deep/huge/parser errors are bounded verdicts). A signed
+  verdict — the owner client attestation; the registry cannot read
+  or verify the encrypted content — re-verified for signatures,
+  bindings, evidence shape and outcome, then transacted. The registry
+  stores metadata, encrypted envelopes and redacted evidence.
+  Only objective jobs auto-decide; subjective stays `needs_owner`,
+  functional code stays `needs_sandbox`. **Accepted is no longer
+  applied**, in the classic flow too.
+- **Authorization closed in the registry** — explicit actor on every
+  decision, cited posts exist/are open/belong to a party, deliveries
+  only from parties (approved helpers on locked jobs), objective
+  jobs decided only by verdict, code_needs_sandbox not acceptable,
+  parallel helpers while a spec job is open with the first acceptance
+  winning and nothing new for that job after closed/resolved, corrupt specs hard-rejected,
+  ratings unique per connection and capped at 3 per pair/direction in
+  30 days (not farming-proof; Sybil unresolved). Check-and-write is
+  transactional (`BEGIN IMMEDIATE` + guarded updates): parallel
+  acceptances, accept-vs-return and anti-spam/rating caps hold under
+  threads; classic needs keep their declared split-collaboration
+  semantics (already-proposed parts may be accepted after `resolved`,
+  a manual `closed` blocks acceptance). Evidence carries only hashes
+  matched against the exact locked check, an undecryptable signed
+  envelope returns as an invalid bundle, and a spec is accepted only
+  if its largest possible verdict fits the cap. One SQLite connection
+  per thread, closed per request, strict bounded HTTP (real booleans,
+  field types/caps, no duplicate JSON keys or lone surrogates, GET
+  length, timeout, verify for the parties only), and
+  protocol/capability negotiation
+  so a v0.8.1 server fails clearly instead of silently degrading.
+  Old databases (SQLite and Supabase) migrate without deleting
+  historical duplicate ratings.
+- **Stuck signal as a draft behind a caller-asserted API gate**
+  (`consent.verified: false`, not persisted consent; the human-facing
+  client must get an explicit yes) — metadata only with that asserted
+  preauthorization or an explicit yes; a snapshot always needs a
+  concrete yes naming its exact paths, and even then only its
+  manifest hash leaves the machine.
+- Existing fixtures that encoded the old holes were updated and are
+  declared in ESTADO.md (explicit actors, capped ratings, parallel
+  helpers connecting while the post is open, accepted ≠ applied).
+
+
 ## v0.8.1 — 2026-12-02
 
 The catalog re-review release: the three changes requested by

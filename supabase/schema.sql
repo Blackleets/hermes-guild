@@ -1,6 +1,10 @@
 -- GUILD — esquema del registro central (Postgres / Supabase)
 -- Espejo del registro local SQLite (guild/registry.py).
--- SOLO METADATOS: nunca código ni archivos de proyecto.
+-- Metadatos + SOBRES CIFRADOS de entregas (ciphertext E2E ilegible
+-- para el registro) + evidencia redactada de veredictos. Nunca
+-- contenido en claro; la spec de un trabajo es PÚBLICA por diseño.
+-- El registro no verifica el contenido cifrado (no puede leerlo):
+-- el veredicto es la atestación firmada del cliente del dueño.
 -- v1 sin pagos: offer_type es 'reputacion' | 'intercambio' (pago = futuro).
 
 create extension if not exists pgcrypto;
@@ -37,6 +41,10 @@ create table if not exists posts (
   offer_type text not null default 'reputacion',
   offer_detail text default '',
   need_type text not null default 'capacidad',   -- v0.3: experiencia | activo | revision | capacidad | local
+  spec_json text not null default '',            -- v0.9: spec bloqueada canónica ('' = necesidad clásica)
+  spec_id text not null default '',
+  spec_hash text not null default '',
+  spec_signature text not null default '',       -- v0.9: firma Ed25519 del dueño; inmutable
   status text not null default 'open',           -- open | closed | resolved (v0.6.1: resolved = entrega aceptada o marcada por el autor)
   created_at timestamptz not null default now()
 );
@@ -90,7 +98,10 @@ create table if not exists deliveries (
                                                  -- OJO: la clave de firma del registro NO tiene
                                                  -- tabla en v0.6: vive en un fichero 0600 del operador.
   status text not null default 'proposed',       -- proposed | accepted | returned
-  applied boolean not null default false,        -- true SOLO tras aceptación del dueño
+  bundle_hash text not null default '',          -- v0.9: huellas del bundle, dentro de la firma
+  manifest_hash text not null default '',
+  base_manifest_hash text not null default '',
+  applied boolean not null default false,        -- v0.9: true SOLO cuando el dueño lo declara; aceptada ≠ aplicada
   -- v0.4: «a tiempo» NO se guarda: se deriva de created_at contra
   -- connections.contract_deadline (hecho, no opinión).
   owner_notes text default '',
@@ -134,6 +145,41 @@ create table if not exists events (              -- v0.2: registro auditable de 
   created_at timestamptz not null default now()
 );
 
+create table if not exists verdicts (            -- v0.9: veredicto firmado del validador del dueño
+  delivery_id uuid primary key references deliveries(id) on delete cascade,
+  verdict_json text not null, verdict_hash text not null,
+  signature text not null, outcome text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Migración v0.9 para bases EXISTENTES (create table if not exists no
+-- añade columnas a una tabla vieja): idempotente, se puede re-correr.
+alter table posts add column if not exists spec_json text not null default '';
+alter table posts add column if not exists spec_id text not null default '';
+alter table posts add column if not exists spec_hash text not null default '';
+alter table posts add column if not exists spec_signature text not null default '';
+alter table deliveries add column if not exists bundle_hash text not null default '';
+alter table deliveries add column if not exists manifest_hash text not null default '';
+alter table deliveries add column if not exists base_manifest_hash text not null default '';
+
+-- Índices únicos SOLO si los datos históricos lo permiten: una base
+-- antigua con duplicados no pierde datos ni rompe la migración (la
+-- regla de aplicación bloquea igual los nuevos, como en SQLite).
+do $$
+begin
+  if not exists (select 1 from posts where spec_id <> ''
+                 group by spec_id having count(*) > 1) then
+    create unique index if not exists posts_spec_id_unique
+      on posts(spec_id) where spec_id <> '';
+  end if;
+  if not exists (select 1 from ratings where connection_id is not null
+                 group by connection_id, rater_id, ratee_id
+                 having count(*) > 1) then
+    create unique index if not exists ratings_unique_per_connection
+      on ratings(connection_id, rater_id, ratee_id)
+      where connection_id is not null;
+  end if;
+end $$;
 create index if not exists idx_posts_status on posts(status);
 create index if not exists idx_connections_target on connections(target_id, status);
 create index if not exists idx_ratings_ratee on ratings(ratee_id);

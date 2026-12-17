@@ -80,13 +80,14 @@ def test_f1_declared_skills_are_the_only_ones_verified(reg):
     d1 = claire.deliver(conn1["id"], "Copy + SEO", "textos y metadatos",
                         skills_covered=["seo"])
     assert d1["skills_covered"] == ["seo"]
-    bruno.decide_delivery(d1["id"], accept=True)
-    assert claire.me()["verified_skills"] == ["seo"]  # nextjs NO, aunque el post lo pedía
-
+    # v0.9: ambos ayudantes se conectan con el post ABIERTO (aceptar
+    # una entrega lo resuelve y ya no toma conexiones nuevas).
     santi = _join(reg, "santi", ["react", "nextjs", "typescript"])
     conn2 = _approved_conn(bruno, santi, post["id"])
     d2 = santi.deliver(conn2["id"], "Landing en Next.js", "implementación",
-                       skills_covered=["nextjs"])
+                       skills_covered=["nextjs"])  # paralelo, post abierto
+    bruno.decide_delivery(d1["id"], accept=True)
+    assert claire.me()["verified_skills"] == ["seo"]  # nextjs NO, aunque el post lo pedía
     bruno.decide_delivery(d2["id"], accept=True)
     assert santi.me()["verified_skills"] == ["nextjs"]  # seo NO
 
@@ -101,12 +102,13 @@ def test_f1_default_is_intersection_with_offered(reg):
     parcial = _join(reg, "parcial", ["seo", "copywriting"])
     conn = _approved_conn(owner, parcial, post["id"])
     d = parcial.deliver(conn["id"], "SEO hecho", "solo la parte SEO")
+    total = _join(reg, "total", ["nextjs", "seo"])  # v0.9: con el post abierto
+    conn2 = _approved_conn(owner, total, post["id"])
+    # v0.9: ayudantes paralelos entregan con el post ABIERTO; tras
+    # closed/resolved no entran entregas nuevas.
+    d2 = total.deliver(conn2["id"], "Web completa", "las dos partes")
     owner.decide_delivery(d["id"], accept=True)
     assert parcial.me()["verified_skills"] == ["seo"]
-
-    total = _join(reg, "total", ["nextjs", "seo"])
-    conn2 = _approved_conn(owner, total, post["id"])
-    d2 = total.deliver(conn2["id"], "Web completa", "las dos partes")
     owner.decide_delivery(d2["id"], accept=True)
     assert total.me()["verified_skills"] == ["nextjs", "seo"]
 
@@ -163,13 +165,13 @@ def test_f1_skills_covered_http_roundtrip(http):
     d = helper.deliver(conn["id"], "Solo SEO", "parte SEO",
                        skills_covered=["seo"])
     assert d["skills_covered"] == ["seo"]
-    owner.decide_delivery(d["id"], accept=True)
-    assert helper.me()["verified_skills"] == ["seo"]
+    conn2 = _approved_conn(owner, helper, post["id"])  # v0.9: post aún abierto
     # Y fuera del post, la API responde 422 (vía GuildError del cliente).
-    conn2 = _approved_conn(owner, helper, post["id"])
     with pytest.raises(GuildError, match="422"):
         helper.deliver(conn2["id"], "Mal", "declarando docker",
                        skills_covered=["docker"])
+    owner.decide_delivery(d["id"], accept=True)
+    assert helper.me()["verified_skills"] == ["seo"]
 
 
 # ===================================================================== F2
@@ -354,7 +356,7 @@ def test_f4_tampered_envelope_blocks_acceptance_local(reg):
     assert ver["valid"] is True        # la firma autentica la referencia
     assert ver["envelope_ok"] is False  # …pero el sobre ya no es ese
     with pytest.raises(GuildError, match="envelope's fingerprint"):
-        reg.decide_delivery(d["id"], accept=True)
+        reg.decide_delivery(d["id"], accept=True, actor_id=lee.profile_id)
     assert reg.get_delivery(d["id"])["status"] == "proposed"
 
 

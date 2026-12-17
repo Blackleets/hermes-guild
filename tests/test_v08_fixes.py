@@ -257,7 +257,7 @@ def test_pre_llm_call_once_per_pending_count(tmp_path, monkeypatch):
 
         # Inbox empties → marker resets; a NEW request notifies again.
         conn = reg.inbox(lee["id"])["connections_pending"][0]
-        reg.decide_connection(conn["id"], approve=True)
+        reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
         assert hooks.pre_llm_call(session_id="s1") is None
         reg.request_connection(marco["id"], lee["id"])
         assert hooks.pre_llm_call(session_id="s1") == first

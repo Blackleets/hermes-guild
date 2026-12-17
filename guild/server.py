@@ -1,6 +1,6 @@
 """Servidor del registro GUILD — REST real con la stdlib (http.server).
 
-Implementa los endpoints del protocolo (PROTOCOL.md v1.6) sobre el
+Implementa los endpoints del protocolo (PROTOCOL.md v1.7) sobre el
 Registry SQLite: sin frameworks externos. Pensado para ejecutarse como
 el registro central de una comunidad (o en local para desarrollo):
 
@@ -22,15 +22,26 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import matching
+from . import marketplace, matching
 from .profile_page import render_not_found, render_profile_page
 from .registry import GuildError, Registry
+
+
+MAX_BODY_BYTES = 10_000_000
+
+
+class _HttpError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
 def _status_for(exc: GuildError) -> int:
@@ -44,6 +55,20 @@ def _status_for(exc: GuildError) -> int:
     # «manipulado/tampered»→403 porque el mensaje la contiene.
     if "huella del sobre" in msg or "envelope's fingerprint" in msg:
         return 409
+    # v0.9 stable codes (registry._forbidden/_conflict/_invalid and
+    # guild/marketplace.py): the prefix decides, in either language.
+    if msg.startswith(("forbidden:", "prohibido:")):
+        return 403
+    if msg.startswith(("conflict:", "conflicto:")):
+        return 409
+    if msg.startswith(("invalid:", "inválido:")):
+        return 422
+    if any(code in msg for code in (
+            "invalid_spec:", "invalid_bundle:", "invalid_verdict:",
+            "invalid_rating:", "invalid_draft:", "invalid_path:",
+            "stuck_signal_off:", "metadata_not_approved:",
+            "snapshot_not_approved:")):
+        return 422
     if ("ya existe" in msg or "ya está" in msg
             or "already exists" in msg or "is already" in msg):
         return 409
@@ -88,6 +113,13 @@ def make_server(db_path, host="127.0.0.1", port=8787, limits=None) -> GuildHTTPS
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 15   # una petición a medio enviar no retiene el hilo
+
+    def handle(self):
+        try:
+            super().handle()
+        except (TimeoutError, ConnectionError):
+            pass   # cliente lento o ido: fin limpio, sin traceback
 
     # -- utilidades -----------------------------------------------------
     @property
@@ -137,21 +169,19 @@ class _Handler(BaseHTTPRequestHandler):
         reconecta con ?after=<cursor> al llegar a `duration`.
         """
         reg = self.reg
-        try:
-            after = int(query.get("after", ["0"])[0] or 0)
-        except ValueError:
-            after = 0
+        if not re.fullmatch(r"[0-9]{1,12}", query.get("after", ["0"])[0] or "0"):
+            raise _HttpError(422, "after must be an integer cursor")
+        after = int(query.get("after", ["0"])[0] or 0)
         try:
             duration = float(query.get("duration", ["120"])[0] or 120)
         except ValueError:
-            duration = 120.0
+            raise _HttpError(422, "duration must be a number")
+        if not math.isfinite(duration):
+            raise _HttpError(422, "duration must be a number")
         duration = max(1.0, min(duration, 600.0))
-        # Conexión SQLite PROPIA para el bucle del stream: la conexión
-        # compartida del registro la usan los hilos de peticiones y
-        # SQLite no tolera dos hilos ejecutando a la vez sobre la misma
-        # conexión («bad parameter or other API misuse», cazado en la
-        # prueba real de v0.5). El stream solo lee: una conexión por
-        # escucha es barata y segura.
+        # Registro propio para el stream (desde v0.9 el registro ya da
+        # una conexión SQLite por hilo; el stream además aísla su
+        # ciclo de vida y cierra lo suyo al terminar).
         db_path = getattr(self.server, "db_path", None)
         stream_reg = Registry(db_path) if db_path else reg
         # Semilla y primera página ANTES de cabeceras: si el registro
@@ -221,14 +251,45 @@ class _Handler(BaseHTTPRequestHandler):
                 stream_reg.close()
         return None
 
+    def _content_length(self) -> int:
+        # Content-Length estricto: un entero decimal, uno solo, acotado.
+        # «abc», -5, 1e9 o cabeceras duplicadas son 400, nunca una
+        # excepción filtrada ni una lectura sin tope. También en GET.
+        if self.headers.get("Transfer-Encoding"):
+            raise _HttpError(400, "Transfer-Encoding not supported")
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) > 1:
+            raise _HttpError(400, "duplicate Content-Length")
+        raw_len = (lengths[0] if lengths else "0").strip()
+        if not re.fullmatch(r"[0-9]{1,10}", raw_len):
+            raise _HttpError(400, "invalid Content-Length")
+        return int(raw_len)
+
+    @staticmethod
+    def _bool(body, key, *, required=True):
+        value = body.get(key)
+        if value is None and not required:
+            return False
+        if not isinstance(value, bool):
+            raise _HttpError(422, f"{key} must be a boolean")
+        return value
+
     def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        length = self._content_length()
+        if length > MAX_BODY_BYTES:
+            raise _HttpError(413, "request body too large")
         if not length:
             return {}
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise _HttpError(400, "truncated request body")
         try:
-            return json.loads(self.rfile.read(length).decode() or "{}")
-        except json.JSONDecodeError:
-            raise GuildError("JSON inválido en el cuerpo de la petición")
+            body = marketplace.strict_json_loads(raw)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise _HttpError(400, "body must be bounded strict JSON")
+        if not isinstance(body, dict):
+            raise _HttpError(422, "body must be a JSON object")
+        return body
 
     def _auth(self):
         header = self.headers.get("Authorization") or ""
@@ -244,11 +305,29 @@ class _Handler(BaseHTTPRequestHandler):
         parts = [p for p in parsed.path.split("/") if p]
         query = parse_qs(parsed.query)
         try:
+            if len(self.path) > 2048:
+                raise _HttpError(414, "request target too long")
+            if method == "GET" and self._content_length():
+                raise _HttpError(400, "GET takes no body")
             return self._dispatch(method, parts, query)
+        except _HttpError as exc:
+            return self._send(exc.code, {"error": exc.message})
         except GuildError as exc:
             return self._send(_status_for(exc), {"error": str(exc)})
-        except Exception as exc:  # el servidor nunca escupe un traceback al cliente
-            return self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+        except (ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, UnicodeError):
+            # Entrada mal formada que llegó más hondo de lo previsto:
+            # 422 genérico, sin tipo ni mensaje de la excepción.
+            return self._send(422, {"error": "invalid request"})
+        except (TimeoutError, ConnectionError):
+            self.close_connection = True
+            return None
+        except Exception:
+            return self._send(500, {"error": "internal error"})
+        finally:
+            # Una conexión SQLite por petición, cerrada aquí: los hilos
+            # HTTP que mueren no retienen conexiones para siempre.
+            self.reg.close_thread_connection()
 
     def _dispatch(self, method, parts, query):
         reg = self.reg
@@ -282,9 +361,22 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and parts == ["v1", "posts"]:
             return self._send(200, reg.list_posts())
 
+        if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "posts"]:
+            # One need by id (v0.9), closed ones included, with its
+            # locked spec when it has one. The spec is PUBLIC by design
+            # (spec_visibility="public" in the payload): helpers see
+            # exactly what will be checked; never put secrets in one.
+            post = reg.get_post(parts[2])
+            if not post:
+                return self._send(404, {"error": "necesidad no encontrada"})
+            return self._send(200, post)
+
         if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "posts"] \
                 and parts[3] == "matches":
-            limit = int(query.get("limit", ["3"])[0])
+            raw_limit = query.get("limit", ["3"])[0]
+            if not re.fullmatch(r"[0-9]{1,3}", raw_limit or ""):
+                raise _HttpError(422, "limit must be a small integer")
+            limit = max(1, min(int(raw_limit), 50))
             return self._send(200, matching.find_matches(reg, parts[2], limit=limit))
 
         if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "profiles"] \
@@ -307,11 +399,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, reg.inbox(me["id"]))
 
         if method == "GET" and parts == ["v1", "events", "list"]:
-            try:
-                after = int(query.get("after", ["0"])[0] or 0)
-            except ValueError:
-                after = 0
-            return self._send(200, reg.events_for(me["id"], after=after))
+            raw_after = query.get("after", ["0"])[0] or "0"
+            if not re.fullmatch(r"[0-9]{1,12}", raw_after):
+                raise _HttpError(422, "after must be an integer cursor")
+            return self._send(200, reg.events_for(me["id"],
+                                                  after=int(raw_after)))
 
         if method == "GET" and parts == ["v1", "events"]:
             return self._stream_events(me["id"], query)
@@ -338,7 +430,9 @@ class _Handler(BaseHTTPRequestHandler):
                                    b.get("required_skills") or [],
                                    b.get("offer_type", "reputacion"),
                                    b.get("offer_detail", ""),
-                                   need_type=b["need_type"])
+                                   need_type=b["need_type"],
+                                   spec=b.get("spec"),
+                                   spec_signature=b.get("spec_signature"))
             return self._send(201, post)
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "posts"] \
@@ -352,7 +446,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "solo el autor puede cerrar su necesidad"})
             return self._send(200, reg.close_post(
                 parts[2], author_id=me["id"],
-                status="resolved" if b.get("resolved") else "closed"))
+                status="resolved" if self._bool(b, "resolved", required=False) else "closed"))
 
         if method == "POST" and parts == ["v1", "connections"]:
             conn = reg.request_connection(me["id"], b.get("target_id", ""),
@@ -379,7 +473,8 @@ class _Handler(BaseHTTPRequestHandler):
             # `reason` (v0.6.1, F3): motivo opcional del rechazo,
             # visible para el solicitante en la conexión y su evento.
             return self._send(200, reg.decide_connection(
-                parts[2], bool(b.get("approve")), reason=b.get("reason", "")))
+                parts[2], self._bool(b, "approve"), reason=b.get("reason", ""),
+                actor_id=me["id"]))
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "connections"] \
                 and parts[3] == "deliveries":
@@ -389,7 +484,10 @@ class _Handler(BaseHTTPRequestHandler):
                                     content_hash=b.get("content_hash"),
                                     signature=b.get("signature"),
                                     enc=b.get("enc"),
-                                    skills_covered=b.get("skills_covered"))
+                                    skills_covered=b.get("skills_covered"),
+                                    bundle_hash=b.get("bundle_hash", ""),
+                                    manifest_hash=b.get("manifest_hash", ""),
+                                    base_manifest_hash=b.get("base_manifest_hash", ""))
             return self._send(201, d)
 
         if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "deliveries"]:
@@ -406,6 +504,12 @@ class _Handler(BaseHTTPRequestHandler):
 
         if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
                 and parts[3] == "verify":
+            d = reg.get_delivery(parts[2])
+            if not d:
+                return self._send(404, {"error": "entrega no encontrada"})
+            conn = reg.get_connection(d["connection_id"])
+            if me["id"] not in (conn["requester_id"], conn["target_id"]):
+                return self._send(403, {"error": "no eres parte de la conexión de esta entrega"})
             return self._send(200, reg.verify_delivery(parts[2]))
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
@@ -417,8 +521,36 @@ class _Handler(BaseHTTPRequestHandler):
             if me["id"] == d["author_id"] or me["id"] not in (
                     conn["requester_id"], conn["target_id"]):
                 return self._send(403, {"error": "solo el dueño (la otra parte) decide la entrega"})
-            return self._send(200, reg.decide_delivery(parts[2], bool(b.get("accept")),
-                                                       b.get("notes", "")))
+            return self._send(200, reg.decide_delivery(
+                parts[2], self._bool(b, "accept"), b.get("notes", ""),
+                actor_id=me["id"]))
+
+        if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
+                and parts[3] == "verdict":
+            # Locked-spec verdict (v0.9): the registry re-verifies the
+            # spec, the owner's signature, every binding hash and the
+            # outcome the results impose, then transacts. Only the
+            # job owner; only objective jobs change state.
+            return self._send(200, reg.submit_verdict(
+                parts[2], b.get("verdict"), b.get("signature", ""),
+                actor_id=me["id"]))
+
+        if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
+                and parts[3] == "verdict":
+            d = reg.get_delivery(parts[2])
+            if not d:
+                return self._send(404, {"error": "entrega no encontrada"})
+            conn = reg.get_connection(d["connection_id"])
+            if me["id"] not in (conn["requester_id"], conn["target_id"]):
+                return self._send(403, {"error": "no eres parte de la conexión de esta entrega"})
+            verdict = reg.get_verdict(parts[2])
+            if not verdict:
+                return self._send(404, {"error": "sin veredicto todavía"})
+            return self._send(200, verdict)
+
+        if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
+                and parts[3] == "applied":
+            return self._send(200, reg.mark_applied(parts[2], actor_id=me["id"]))
 
         if method == "POST" and parts == ["v1", "ratings"]:
             prof = reg.add_rating(me["id"], b.get("ratee_id", ""),

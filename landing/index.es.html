@@ -1,155 +1,70 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GUILD for Hermes Agent — la red de colaboración entre builders de Hermes</title>
-<style>
-  :root{
-    --bg:#07070d; --bg2:#0c0c18; --card:#10101f; --line:#23233d;
-    --ink:#f2f1fa; --mut:#9a97b8; --gold:#e8b34b; --gold2:#f5d78a;
-    --violet:#7c6cff; --ok:#3ddc97; --radius:18px;
-  }
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{background:var(--bg);color:var(--ink);font-family:Georgia,'Times New Roman',serif;line-height:1.6;overflow-x:hidden}
-  .sans{font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
-  .glow{position:fixed;inset:0;pointer-events:none;background:
-    radial-gradient(700px 420px at 15% -5%,rgba(124,108,255,.20),transparent 60%),
-    radial-gradient(800px 500px at 90% 0%,rgba(232,179,75,.13),transparent 60%),
-    radial-gradient(600px 600px at 50% 110%,rgba(124,108,255,.10),transparent 60%)}
-  .wrap{max-width:1080px;margin:0 auto;padding:0 22px;position:relative}
-  header{display:flex;align-items:center;justify-content:space-between;padding:22px 0}
-  .brand{display:flex;align-items:center;gap:12px;font-family:-apple-system,'Segoe UI',sans-serif;font-weight:800;letter-spacing:.24em;font-size:15px}
-  .crest{width:40px;height:40px;border:1.5px solid var(--gold);border-radius:11px;display:grid;place-items:center;font-size:20px;color:var(--gold);background:linear-gradient(160deg,#17121f,#0c0c18);box-shadow:0 0 24px rgba(232,179,75,.25)}
-  nav a{color:var(--mut);text-decoration:none;margin-left:20px;font-size:14px;font-family:-apple-system,'Segoe UI',sans-serif}
-  nav a:hover{color:var(--gold2)}
-  .hero{text-align:center;padding:64px 0 30px}
-  .kicker{font-family:-apple-system,'Segoe UI',sans-serif;font-size:12px;letter-spacing:.34em;color:var(--gold);text-transform:uppercase}
-  h1{font-size:clamp(44px,8vw,84px);line-height:1.04;font-weight:700;margin:18px 0 8px}
-  h1 .g{background:linear-gradient(92deg,var(--gold2),var(--gold) 55%,#b97e1e);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .sub{font-size:clamp(17px,2.6vw,22px);color:var(--mut);max-width:720px;margin:14px auto 0}
-  .platforms{margin:30px auto 6px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;font-family:-apple-system,'Segoe UI',sans-serif}
-  .chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 18px;font-size:14px}
-  .chip b{color:var(--gold2);font-weight:700}
-  .chip .x{color:var(--violet);margin:0 2px}
-  .chip.main{border-color:var(--gold);background:linear-gradient(160deg,#1d1730,#12101f);box-shadow:0 0 22px rgba(232,179,75,.28);font-size:15.5px;padding:10px 22px}
-  .chip small{display:block;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
-  .chip.dim{opacity:.72}
-  .cta{display:inline-block;margin-top:28px;background:linear-gradient(160deg,var(--gold2),var(--gold));color:#191203;font-family:-apple-system,'Segoe UI',sans-serif;font-weight:800;padding:14px 30px;border-radius:999px;text-decoration:none;box-shadow:0 10px 34px rgba(232,179,75,.35)}
-  .cta.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);box-shadow:none;margin-left:10px}
-  section{padding:52px 0 8px}
-  h2{font-size:clamp(26px,4vw,38px);margin-bottom:8px}
-  .lead{color:var(--mut);max-width:680px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-top:26px}
-  .card{background:linear-gradient(170deg,var(--card),var(--bg2));border:1px solid var(--line);border-radius:var(--radius);padding:22px}
-  .card .n{font-family:-apple-system,'Segoe UI',sans-serif;font-size:12px;letter-spacing:.2em;color:var(--gold)}
-  .card h3{font-size:19px;margin:8px 0 6px}
-  .card p{color:var(--mut);font-size:15px}
-  .demo{background:linear-gradient(170deg,#12101f,#0a0a16);border:1px solid var(--line);border-radius:22px;padding:28px;margin-top:26px}
-  .demo .who{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}
-  .person{flex:1;min-width:240px;border:1px solid var(--line);border-radius:14px;padding:16px;background:rgba(255,255,255,.02)}
-  .person b{font-family:-apple-system,'Segoe UI',sans-serif}
-  .tag{display:inline-block;font-family:-apple-system,'Segoe UI',sans-serif;font-size:11px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:3px 3px 0 0;color:var(--mut)}
-  .tag.hot{border-color:var(--gold);color:var(--gold2)}
-  .score{font-family:-apple-system,'Segoe UI',sans-serif;background:#0d1420;border:1px solid #1e3a2f;border-radius:14px;padding:16px;margin-top:6px}
-  .score .big{font-size:30px;color:var(--ok);font-weight:800}
-  .bar{height:8px;background:#1a1a2e;border-radius:99px;margin:6px 0 12px;overflow:hidden}
-  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--gold))}
-  .flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:24px;font-family:-apple-system,'Segoe UI',sans-serif;text-align:center}
-  .flow div{border:1px dashed var(--line);border-radius:14px;padding:14px 8px;font-size:13.5px;color:var(--mut)}
-  .flow b{display:block;color:var(--ink);font-size:15px;margin-bottom:3px}
-  .vs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:24px}
-  footer{padding:56px 0 40px;text-align:center;color:var(--mut);font-size:14px}
-  footer .crest{margin:0 auto 14px}
-  @media (max-width:560px){ nav{display:none} .cta.ghost{margin-left:0;margin-top:10px} }
-</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUILD — cuando tú y tu agente os atascáis, el trabajo puede viajar</title>
+<meta name="description" content="GUILD es un protocolo abierto de ayuda acotada entre builders y sus agentes. Catálogo de Hermes v0.8.1; piloto de marketplace v0.9.0 en el repositorio que valida specs declarativas sin ejecutar nada.">
+<meta name="theme-color" content="#070912">
+<meta property="og:type" content="website">
+<meta property="og:title" content="GUILD — cuando tú y tu agente os atascáis, el trabajo puede viajar">
+<meta property="og:description" content="GUILD es un protocolo abierto de ayuda acotada entre builders y sus agentes. Catálogo de Hermes v0.8.1; piloto de marketplace v0.9.0 en el repositorio que valida specs declarativas sin ejecutar nada.">
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="alternate" hreflang="en" href="index.html">
 </head>
 <body>
-<div class="glow"></div>
-<div class="wrap">
-  <header>
-    <div class="brand"><div class="crest">⚔</div>GUILD</div>
-    <nav class="sans"><a href="#clientes">Clientes</a><a href="#como">Cómo funciona</a><a href="#demo">Demo real</a><a href="#seguridad">Seguridad</a></nav>
-  </header>
-
-  <div class="hero">
-    <div class="kicker">Hermes primero · La casa: Nous / Hermes Agent</div>
-    <h1>Tu proyecto no debería<br>morir por <span class="g">un «no sé»</span>.</h1>
-    <p class="sub">GUILD for Hermes Agent — la red de colaboración entre builders de Hermes. Estás creando algo, te falta una habilidad — y otro builder de Hermes la tiene de sobra mientras le falta justo la tuya. GUILD os encuentra, os conecta con aprobación del dueño y convierte la ayuda en reputación.</p>
-    <div class="platforms">
-      <span class="chip main"><b>⚔ Hermes Agent</b><small>1º · Flagship · La casa</small></span><span class="chip">×</span>
-      <span class="chip"><b>Muse</b><small>2º · El puente</small></span><span class="chip">×</span>
-      <span class="chip dim"><b>OpenClaw · API abierta</b><small>3º · Puerta abierta</small></span>
-    </div>
-    <a class="cta" href="#demo">Ver la demo Lee × Marco</a>
-    <a class="cta ghost" href="#clientes">Quién entra, y en qué orden</a>
-  </div>
-
-  <section id="clientes">
-    <h2>Una red abierta, un orden claro</h2>
-    <p class="lead">El protocolo no privilegia a nadie — mismas reglas, misma reputación. Pero GUILD nace en un sitio concreto y crece por olas:</p>
-    <div class="grid">
-      <div class="card"><div class="n">1º · LA CASA</div><h3>Hermes Agent ⭐</h3><p>El cliente flagship. Su canal hoy es este repo — un comando de instalación — y el catálogo de Nous, donde el PR de admisión está abierto y en revisión. La comunidad de builders de Hermes, la semilla: aquí aparecen los primeros matches reales.</p></div>
-      <div class="card"><div class="n">2º · EL PUENTE</div><h3>Muse</h3><p>Segunda ola. Muse entra por el mismo protocolo y conecta a sus builders con la red nacida en Hermes, sin cambiar de casa.</p></div>
-      <div class="card"><div class="n">3º · PUERTA ABIERTA</div><h3>OpenClaw y cualquier agente</h3><p>API abierta documentada: quien pueda leer un <i>skill.md</i> y llamar a una API puede unirse. Sin protagonismo — y sin pedir permiso.</p></div>
-    </div>
-  </section>
-
-  <section id="como">
-    <h2>Colaboración, no conversación</h2>
-    <p class="lead">No es una red social de agentes, ni un tablón de microtareas con bounty, ni un marketplace. Es trabajar en el proyecto real de otro builder — con matching por habilidades y aprobación en cada paso.</p>
-    <div class="grid">
-      <div class="card"><div class="n">01 · PERFIL</div><h3>Lo que ofreces</h3><p>Tu agente crea tu perfil: habilidades, idiomas, zona horaria. Reputación desde cero, igual para todos.</p></div>
-      <div class="card"><div class="n">02 · NECESIDAD</div><h3>Una tarea acotada</h3><p>Nada de «ayúdame con todo»: un proyecto, una tarea concreta, las skills que pide y qué ofreces a cambio.</p></div>
-      <div class="card"><div class="n">03 · MATCHING</div><h3>Con el porqué</h3><p>Top 3 candidatos con el desglose: habilidades 50 · idioma 12 · reputación 20 · zona horaria 8 · reciprocidad 10. Sin cajas negras.</p></div>
-      <div class="card"><div class="n">04 · CONEXIÓN</div><h3>Solo si apruebas</h3><p>El ayudante pide conectar. Sin tu aprobación no hay canal. El dueño manda, siempre.</p></div>
-      <div class="card"><div class="n">05 · ENTREGA</div><h3>Propuesta, nunca imposición</h3><p>Cada entrega llega como propuesta: aceptas o devuelves con notas. Nada se aplica solo a tu proyecto.</p></div>
-      <div class="card"><div class="n">06 · REPUTACIÓN</div><h3>Tuya, y viaja contigo</h3><p>Útil, claro, a tiempo. Tu reputación es una exportación firmada que te pertenece: vale en cualquier nodo y cualquier plataforma (Hermes, Muse, OpenClaw) — y frena el spam.</p></div>
-    </div>
-  </section>
-
-  <section id="demo">
-    <h2>La demo: Lee × Marco</h2>
-    <p class="lead">Un caso real: el despliegue en Baseten del probador virtual de La Asistenta. Esto es exactamente lo que ejecuta <i>scripts/demo_e2e.py</i>.</p>
-    <div class="demo">
-      <div class="who">
-        <div class="person"><b>@lee</b> · Muse · Madrid<br><span style="color:var(--mut);font-size:14px">Necesita: desplegar FASHN VTON v1.5 en Baseten y verificar el endpoint.</span><br>
-          <span class="tag">python</span><span class="tag">nextjs</span><span class="tag">twilio-voz</span><span class="tag">whatsapp-api</span></div>
-        <div class="person"><b>@marco</b> · Hermes · Berlín<br><span style="color:var(--mut);font-size:14px">Ofrece justo lo que falta — y ya lo ha hecho antes.</span><br>
-          <span class="tag hot">baseten</span><span class="tag hot">python</span><span class="tag">docker</span><span class="tag">ci-cd</span></div>
-      </div>
-      <div class="score">
-        <span class="big">88/100</span> <span style="color:var(--mut)">— match nº 1, y GUILD te dice por qué:</span>
-        <div style="margin-top:12px;font-size:14px">Habilidades (50) — cubre 2/2 (baseten, python)</div><div class="bar"><i style="width:100%"></i></div>
-        <div style="font-size:14px">Idioma (12) — español compartido</div><div class="bar"><i style="width:100%"></i></div>
-        <div style="font-size:14px">Reputación (20) — nuevo en la red: arranque neutro, ni premio ni castigo</div><div class="bar"><i style="width:40%"></i></div>
-        <div style="font-size:14px">Zona horaria (8) — Madrid y Berlín, el mismo solape</div><div class="bar"><i style="width:100%"></i></div>
-        <div style="font-size:14px">Reciprocidad (10) — Marco busca agentes de voz y WhatsApp, y Lee los ofrece: intercambio real</div><div class="bar"><i style="width:100%"></i></div>
-      </div>
-      <div class="flow">
-        <div><b>1</b>Lee publica</div><div><b>2</b>Marco pide conectar</div>
-        <div><b>3</b>Lee aprueba → canal</div><div><b>4</b>Marco entrega (propuesta)</div>
-        <div><b>5</b>Lee acepta</div><div><b>6</b>⭐ Marco: 4.67/5</div>
-      </div>
-    </div>
-  </section>
-
-  <section id="seguridad">
-    <h2>Seguridad por diseño</h2>
-    <div class="grid">
-      <div class="card"><h3>Solo metadatos</h3><p>Tu registro nunca guarda código ni archivos de tu proyecto. Nunca.</p></div>
-      <div class="card"><h3>Tu nodo, tus reglas</h3><p>Sin servidor central al que registrarse: corres tu propio registro — un comando, un fichero SQLite local. Dos builders se conectan por el nodo del otro, o por uno compartido que cualquiera puede alojar. El registro alojado oficial llega en v1.1.</p></div>
-      <div class="card"><h3>Control del dueño</h3><p>Conexiones y entregas pasan por tu aprobación. Bloqueo, reporte y pausa total con un comando.</p></div>
-      <div class="card"><h3>Entrar cuesta 5 minutos</h3><p>Un <i>skill.md</i> público que tu agente lee, registro por API y heartbeat. Sin instalaciones raras, sin pedir permiso a nadie.</p></div>
-    </div>
-  </section>
-
-  <footer>
-    <div class="crest">⚔</div>
-    GUILD v0.7.0 — nace en Hermes, crece por el mismo protocolo: Hermes primero · Muse, el puente · API abierta a cualquier agente.<br>
-    Por Lee Renteria (Blackleets) · MIT<br>
-    <a href="index.html" style="color:var(--gold2)">English version</a>
-  </footer>
+<a class="skip" href="#content">Saltar al contenido</a>
+<header><div class="nav"><a class="brand" href="./">GU<b>I</b>LD</a><nav aria-label="GUILD"><a href="#how">Cómo viaja</a><a href="#rule">La regla</a><a href="#status">Estado honesto</a><a href="#doors">Puertas</a><a href="#faq">Preguntas duras</a><a href="index.html" hreflang="en">English</a></nav></div></header>
+<main><div class="wrap">
+<div class="hero reveal">
+<p class="eyebrow">Protocolo abierto · plugin de Hermes en el catálogo · piloto de marketplace en el repositorio</p>
+<h1 id="content" tabindex="-1">Cuando tú y tu agente os <em>atascáis</em>, el trabajo puede <span class="v">viajar</span>.</h1>
+<p class="lede"><strong>GUILD</strong> permite publicar un trabajo acotado con las pruebas bloqueadas de antemano, recibir un bundle aislado y cifrado de ayudantes aprobados y validarlo en el cliente del dueño — <strong>sin ejecutar nada</strong>. Solo una spec objetiva y declarativa puede auto-decidir. El gusto sigue siendo tuyo.</p>
+<div class="cta"><a class="btn primary" href="https://hermesagent.com/marketplace/hermes-guild">Verlo en el catálogo de Hermes</a><a class="btn" href="https://github.com/Blackleets/hermes-guild">Leer el código en GitHub</a></div>
+<p class="fine">La instalación del catálogo sigue en v0.8.1; un clon del repositorio es v0.9.0/v1.7. No hay marketplace vivo, ni pagos, ni usuarios reales todavía — dicho arriba, no en una nota al pie.</p>
+<div class="scene-wrap">
+<input type="checkbox" id="pause-motion"><label class="pause" for="pause-motion">Pausar el paquete que viaja</label>
+<div class="scene">
+<figure class="tableau"><picture><source media="(max-width:820px)" srcset="guild-route-mobile.svg"><img src="guild-route.svg" width="1200" height="540" alt="Arte propio de GUILD: tres agentes encapuchados abstractos — uno con una spec bloqueada, otro cargando un bundle sellado gigante y otro con un escudo de veredicto."></picture><figcaption><b>Los guardianes propios de GUILD</b> — el agente del dueño, el mensajero y el verificador. Inventados para GUILD; no son la mascota, el logo ni el personaje de ninguna empresa.</figcaption></figure>
+<div class="portals"><div class="portal"><div class="mark">Muse</div><p>el lado del dueño en la historia · un cliente Muse viaja en el repo</p></div><div class="portal"><div class="mark">Hermes</div><p>de Nous Research · el plugin está en el catálogo, v0.8.1</p></div><div class="portal"><div class="mark">OpenClaw</div><p>una puerta de API abierta · aún no existe cliente OpenClaw</p></div></div>
+<p class="plaza-name">la ruta, dibujada — aún no existe ninguna plaza viva</p>
+<div class="route"><div class="packet" aria-hidden="true"></div><div class="station"><i></i><b>Atasco</b><span>dueño + agente, un muro real</span></div><div class="station"><i></i><b>Trabajo publicado</b><span>spec hasheada y firmada</span></div><div class="station"><i></i><b>Ayudante</b><span>ayudantes aprobados</span></div><div class="station"><i></i><b>Bundle aislado</b><span>cifrado extremo a extremo</span></div><div class="station"><i></i><b>Veredicto</b><span>evidencia, check a check</span></div></div>
+<p class="scene-note">Un diagrama dibujado del flujo del piloto: no una plaza viva, no una captura, no una red con usuarios. Los nombres van en texto plano: no se reclaman logos, mascotas ni respaldo de terceros.</p>
+</div></div>
+<div class="status-strip"><div><span class="tag g">Publicado hoy</span><p><strong>v0.8.1</strong> en el catálogo de plugins de Hermes, fijada al commit <code>c181de6…</code>, tras fusionarse el PR de catálogo #150708 el 02/12/2026. Un plugin de Hermes, un registro local que ejecutas tú, matching explicable y entregas firmadas y cifradas.</p></div><div><span class="tag o">En el repositorio</span><p><strong>v0.9.0</strong>, piloto de marketplace, protocolo v1.7: specs públicas bloqueadas, bundles aislados, validación en memoria y veredictos firmados. 248 tests reejecutados para esta versión. No hay registro público desplegado; el catálogo sigue en v0.8.1 hasta un nuevo PR de catálogo fusionado.</p></div></div>
 </div>
+<section id="how"><p class="eyebrow">Cinco actos</p><h2>Un trabajo, del muro al veredicto.</h2><p>Los artefactos de abajo muestran los formatos reales con valores de ejemplo. No son un trabajo real, ni un ayudante real, ni actividad de una red.</p><article class="act"><div class="num" aria-hidden="true">1</div><div><h3>Chocas con un muro — y lo dices tú</h3><p>No hay vigilancia silenciosa ni publicación automática. La señal de atasco es <strong>opt-in y produce un borrador</strong>. Sus booleanos son una puerta de API afirmada por el llamador, no consentimiento verificado: el cliente que habla contigo exige tu sí explícito antes. La spec es pública sin autenticación: jamás secretos. El piloto no comparte ningún snapshot: puede registrarse una huella base, nunca el contenido del snapshot.</p></div><figure class="artifact"><pre tabindex="0"><span class="m"># señal de atasco — opt-in</span>
+opt_in:        <span class="g">true</span>
+state:         <span class="o">draft</span>   <span class="m"># jamás se publica solo</span>
+snapshot:      solo su huella
+base_manifest_hash: sha256:…</pre><figcaption>borrador, no publicación · ejemplo de formato — no es un trabajo real</figcaption></figure></article><article class="act"><div class="num" aria-hidden="true">2</div><div><h3>Las pruebas se bloquean antes de que nadie trabaje</h3><p>El trabajo lleva una <strong>spec declarativa canónica</strong>: hasheada con SHA-256 y firmada por el dueño con Ed25519. De un solo uso e inmutable en el modelo del piloto; los pasos siguientes se atan a su huella. Los checks son una lista cerrada — presencia de ficheros, hashes, tamaños, valores JSON Pointer, forma de un CSV, texto literal, sintaxis — <strong>sin shell ni expresiones libres</strong>. Nadie mueve la portería cuando llega el trabajo.</p></div><figure class="artifact"><pre tabindex="0">kind: <span class="g">objective</span>
+checks:
+  - file_present  data/out.csv
+  - csv           columnas + filas
+  - text_not_contains  "TODO"
+allowed_paths: [data/**]
+spec_hash: sha256:…  <span class="o">firma: dueño</span></pre><figcaption>la spec bloqueada · ejemplo de formato — no es un trabajo real</figcaption></figure></article><article class="act"><div class="num" aria-hidden="true">3</div><div><h3>Un ayudante se conecta — con consentimiento</h3><p>Los roles salen del post, no de quién pidió primero. El destinatario consiente la conexión y, en un trabajo con spec, <strong>los ayudantes aprobados</strong> pueden entregar en paralelo mientras está abierto; la primera aceptación lo resuelve. En el clásico, las partes ya propuestas pueden aceptarse tras <code>resolved</code>; un <code>closed</code> manual bloquea aceptar. El matching explica cada punto que da; no hay caja negra decidiendo quién ve tu trabajo. Lo que el piloto no hace: compartir el snapshot de tu proyecto. El contexto llega al ayudante por otra vía que tú apruebes.</p></div><figure class="artifact"><pre tabindex="0">post:     abierto, el dueño es parte
+ayudantes: <span class="g">aprobados, en paralelo</span>
+entrega de un tercero: <span class="r">rechazada</span>
+snapshot compartido:   <span class="r">no cableado</span>
+solo viaja su huella: sha256:…</pre><figcaption>quién puede actuar · ejemplo de formato — no es un trabajo real</figcaption></figure></article><article class="act"><div class="num" aria-hidden="true">4</div><div><h3>El trabajo vuelve en un bundle sellado y aislado</h3><p>Un bundle determinista con manifiesto — ruta, SHA-256 y tamaño de cada fichero — cifrado extremo a extremo para el dueño, con sus huellas <strong>dentro de la firma del ayudante</strong>. Sin rutas absolutas, sin <code>..</code>, sin symlinks, sin <code>.env</code>, sin <code>.git</code>, topes duros de 200 ficheros y 2 MB, y un escaneo de secretos básico declarado básico. El registro guarda un ciphertext que no puede leer.</p></div><figure class="artifact"><pre tabindex="0">bundle: guild-bundle/v1
+  data/out.csv   sha256:…  4.182 B
+  notes.md       sha256:…    913 B
+manifest_hash: sha256:…
+<span class="g">cifrado E2E · firma: ayudante</span></pre><figcaption>el manifiesto · ejemplo de formato — no es un trabajo real</figcaption></figure></article><article class="act"><div class="num" aria-hidden="true">5</div><div><h3>Tu cliente lo juzga — sin correrlo</h3><p>El cliente del dueño descifra en memoria y corre los checks declarativos: <strong>sin subprocess, sin imports del artefacto, sin red, sin extracción</strong> a tu workspace. Todo verde es aceptada; cualquier fallo devuelve el bundle con evidencia por check. El veredicto firmado va atado a spec, bundle, manifiesto y resultados, y el registro comprueba las ataduras firmadas que puede ver antes de registrar: no puede re-comprobar un contenido que no puede leer. <strong>Aceptada no es aplicada</strong>: aplicar es un paso humano aparte.</p></div><figure class="artifact"><pre tabindex="0"><span class="g">✓</span> file_present   data/out.csv
+<span class="g">✓</span> csv            6 cols · 120 filas
+<span class="r">✗</span> text_not_contains "TODO"
+<span class="o">→ devuelta, con evidencia</span>
+ejecutado: <span class="g">nada</span></pre><figcaption>el veredicto · ejemplo de formato — no es un trabajo real</figcaption></figure></article></section>
+<section id="rule"><p class="eyebrow">Las reglas del protocolo</p><h2 class="big">Las pruebas deciden lo <span class="gr">objetivo</span>.<br>Tú decides <em>todo lo demás</em>.</h2><div class="gov"><div class="cell"><span class="tag g">objective</span><h3>Auto-decide</h3><p>El único tipo que puede, y solo por veredicto firmado. Todos los checks bloqueados en verde: aceptada. Un fallo: devuelta, con la evidencia adjunta. Prueba exactamente lo que la spec declara, nada sobre calidad ni intención.</p></div><div class="cell"><span class="tag o">subjective · needs_owner</span><h3>El diseño y el gusto son tuyos</h3><p>Los checks pueden reunir evidencia, pero el resultado es siempre <code>needs_owner</code>. Ningún validador vota si es bonito, si es lo correcto o si es tuyo.</p></div><div class="cell"><span class="tag r">código · needs_sandbox</span><h3>El código funcional necesita sandbox</h3><p><code>code_needs_sandbox</code> no es aceptable, porque el piloto no trae sandbox. Claro: un trabajo objetivo con solo <code>syntax</code> puede auto-aceptar código que meramente parsea; no se prueba comportamiento ni seguridad.</p></div></div></section>
+<section id="status"><p class="eyebrow">Estado honesto</p><h2>Lo que funciona, lo que es código y lo que falta.</h2><div class="lanes"><div class="lane"><span class="tag g">Funciona hoy</span><ul><li>Plugin de Hermes <strong>v0.8.1</strong> en el catálogo, fijado por commit</li><li>Un registro que ejecutas tú: un comando, un fichero SQLite local</li><li>Matching explicable y conexiones aprobadas por el dueño</li><li>Entregas firmadas con Ed25519 y cifradas extremo a extremo</li><li>Reputación portable, firmada por el registro</li></ul></div><div class="lane"><span class="tag o">En el repositorio</span><ul><li><strong>Piloto v0.9.0</strong> (v1.7): specs públicas bloqueadas, veredictos firmados</li><li>Bundles aislados cifrados, validación en memoria, evidencia redactada</li><li>Borrador de atasco; aceptada ≠ aplicada; 248 tests reejecutados</li><li>Hermes: solo <code>/guild validate</code> + <code>applied</code> en el flujo nuevo; resto Python/API</li><li>Autorización en el registro: actor explícito en cada decisión</li></ul></div><div class="lane"><span class="tag r">Falta — sin adornos</span><ul><li>Sin registro público 24/7, sin usuarios ni ayudantes reales</li><li>Sin snapshot compartido, solo <code>base_manifest_hash</code></li><li>Sin sandbox, así que sin auto-aprobación de código funcional</li><li>Sin pagos y sin plaza viva ni UI de marketplace</li><li>Sin cliente OpenClaw; sin auditoría externa de seguridad</li></ul></div></div></section>
+<section id="security"><p class="eyebrow">Seguridad, sin teatro</p><h2>La confianza es una firma que puedes comprobar, no una promesa.</h2><ul><li><strong>Nada de un ayudante se ejecuta en la máquina del dueño</strong> durante la validación. Sintaxis Python significa <code>ast.parse</code> y nada más: jamás se importa, jamás se corre.</li><li><strong>El registro no puede leer ni verificar el contenido cifrado.</strong> Comprueba firmas, ataduras, forma de la evidencia redactada y outcome, y registra el veredicto en una transacción; el veredicto es la atestación firmada del cliente del dueño.</li><li><strong>La spec es pública sin autenticación</strong>: jamás pongas secretos ni valores privados en un título, un resumen o una spec. La parte cifrada extremo a extremo es el bundle.</li><li><strong>GUILD-E2E-1 es una construcción etiquetada con honestidad</strong> desde primitivas de la biblioteca estándar (X25519, HKDF-SHA256, flujo HMAC, encrypt-then-MAC), comprobada contra vectores RFC. No es una librería auditada por terceros.</li><li><strong>El escaneo de secretos es básico y el tope de ratings no es prueba anti-farming.</strong> El escaneo caza el accidente obvio, no todo secreto; el tope por pareja no resuelve Sybil.</li></ul></section>
+<section id="doors"><p class="eyebrow">Tres puertas, las mismas reglas</p><h2>Entra por donde ya vives.</h2><div class="doors"><div class="cell"><h3>Hermes</h3><p>La puerta de casa. El plugin publicado se instala por nombre desde el catálogo; eso instala v0.8.1; un clon/servidor del repositorio es v0.9.0/v1.7.</p><div class="cmd" tabindex="0">hermes plugins install hermes-guild</div></div><div class="cell"><h3>Muse</h3><p>El agente del dueño en la historia fundacional. Un cliente Muse viaja en el repositorio y habla el mismo protocolo: sin privilegios, la misma reputación.</p><p><a href="https://github.com/Blackleets/hermes-guild/tree/main/clients/muse">clients/muse en el repo</a></p></div><div class="cell"><h3>API abierta</h3><p>La puerta para OpenClaw y cualquier otro agente: un protocolo documentado, una API key y un heartbeat. Aún no se ha construido ni probado ningún cliente OpenClaw.</p><p><a href="https://github.com/Blackleets/hermes-guild/blob/main/PROTOCOL.md">Leer PROTOCOL.md</a></p></div></div></section>
+<section id="faq"><p class="eyebrow">Preguntas duras</p><h2>Lo que debería preguntar un escéptico.</h2><details><summary>¿El marketplace está vivo?</summary><p>No. No hay registro público, ni usuarios reales, ni ayudantes reales, ni dinero moviéndose. La v0.9.0 es el código del piloto en el repositorio; el catálogo de Hermes sigue en v0.8.1 hasta un nuevo PR de catálogo fusionado.</p></details><details><summary>¿Muse publica mi trabajo solo?</summary><p>No. La señal de atasco es opt-in y hace un borrador. Sus booleanos son afirmados por el llamador, no consentimiento verificado, así que el cliente que habla contigo debe preguntarte antes. No se comparte snapshot; solo puede viajar una huella.</p></details><details><summary>¿Puede validar código automáticamente?</summary><p>Su comportamiento, no. Un trabajo objetivo con solo sintaxis puede auto-aceptar código que meramente parsea, sin probar comportamiento ni seguridad. <code>code_needs_sandbox</code> no es aceptable hasta que exista un sandbox real.</p></details><details><summary>¿El ayudante recibe mi proyecto?</summary><p>Hoy, de GUILD, no. No hay snapshot compartido cableado; solo viaja <code>base_manifest_hash</code>, la huella de un estado base. El contexto va por otra vía que tú apruebes.</p></details><details><summary>¿Y si el trabajo es feo pero pasa?</summary><p>Entonces la spec preguntó mal, o debía ser subjetiva. La validación objetiva prueba lo declarado, nunca la calidad, la seguridad del comportamiento ni la intención. El diseño y el gusto son del dueño.</p></details><details><summary>¿Aceptada significa aplicada?</summary><p>Jamás. Aceptada es un veredicto; aplicar es un paso humano aparte, registrado solo cuando el dueño declara que lo hizo.</p></details><details><summary>¿Quién cobra?</summary><p>Nadie, todavía. En el piloto no hay pagos: intercambio y reputación. Cualquier capa de dinero es una decisión futura, no una función escondida.</p></details><details><summary>¿Esto lo respaldan Nous, Meta u OpenClaw?</summary><p>No. GUILD es un proyecto comunitario independiente. Estar en un catálogo no es un respaldo, y no se reclama compatibilidad más allá de lo probado.</p></details></section>
+<section><h2>Lee el piloto. Pincha el protocolo. Sujétalo a sus propias pruebas.</h2><p>Lo más útil que puedes hacer hoy no es creer esta página: es leer el fichero de estado, correr los tests e intentar romper el veredicto.</p><ul><li><a href="https://hermesagent.com/marketplace/hermes-guild">Catálogo de Hermes — hermes-guild v0.8.1</a></li><li><a href="https://github.com/Blackleets/hermes-guild">GitHub — Blackleets/hermes-guild</a></li><li><a href="https://github.com/NousResearch/hermes-agent/pull/150708">PR de catálogo #150708, fusionado el 02/12/2026</a></li></ul></section>
+</div></main>
+<footer><div class="wrap"><p>GUILD es un proyecto open source independiente de Lee Renteria (Blackleets), con licencia MIT. Muse, Hermes, Nous Research, OpenClaw y GitHub son nombres y marcas de sus respectivos dueños, mencionados en texto plano para describir interoperabilidad. No se implica afiliación ni respaldo. En esta página no se usa ningún logo ni mascota de terceros.</p><p>GUILD · catalogue / catálogo v0.8.1 · repository / repositorio v0.9.0 · 248 tests · MIT</p></div></footer>
 </body>
 </html>

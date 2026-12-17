@@ -391,10 +391,13 @@ def main(argv=None) -> int:
             return out
 
         def deliver_and_close(key, conn, helper, owner, title, summary, payload=None,
-                              payload_ref="", accept=True, ratings=(), skills=None):
-            d = clients[helper].deliver(conn["id"], title, summary=summary,
-                                        payload_ref=payload_ref, payload=payload,
-                                        skills_covered=skills)
+                              payload_ref="", accept=True, ratings=(), skills=None,
+                              delivered=None):
+            # delivered: entrega ya creada con el post abierto (v0.9:
+            # tras closed/resolved no entran entregas nuevas).
+            d = delivered or clients[helper].deliver(
+                conn["id"], title, summary=summary, payload_ref=payload_ref,
+                payload=payload, skills_covered=skills)
             entry = {"need": key, "id": d["id"], "author": helper, "owner": owner,
                      "title": title, "encrypted": bool(d.get("encrypted")),
                      "signed": bool(d.get("signature")), "verify_valid": None,
@@ -422,8 +425,8 @@ def main(argv=None) -> int:
                 d2 = clients[owner].decide_delivery(d["id"], accept=True,
                                                     notes="aceptada en el enjambre")
                 entry["status"] = d2["status"]
-                check(d2["status"] == "accepted" and d2["applied"] is True,
-                      f"({key}) el dueño acepta la entrega y queda aplicada",
+                check(d2["status"] == "accepted" and d2["applied"] is False,
+                      f"({key}) el dueño acepta la entrega (v0.9: aceptada, NO aplicada)",
                       f"status={d2['status']} applied={d2.get('applied')}")
                 for ratee, u, c_, t_, cmt in ratings:
                     clients[owner].rate(clients[ratee].profile_id, u, c_, t_,
@@ -502,6 +505,12 @@ def main(argv=None) -> int:
                                  "done_criteria": "dos episodios generados con el mismo personaje reconocible",
                                  "deadline": deadline(5)}, ())
         approve(conn_c, "lee")
+        # v0.9: el anexo entra con el post ABIERTO (tras resolverse no
+        # entran entregas nuevas); el ataque a su sobre viene después.
+        d_c2 = clients["hana"].deliver(conn_c["id"], "Anexo: miniaturas A/B",
+                                       summary="Variantes de miniatura para episodios 4–6",
+                                       payload=PAYLOADS["c2"],
+                                       skills_covered=["video-ia"])
         deliver_and_close("c", conn_c, "hana", "lee",
                           "Pipeline de vídeo con hoja ancla v7",
                           "Paquete de consistencia de personaje",
@@ -510,10 +519,6 @@ def main(argv=None) -> int:
         # Anexo: segunda entrega cifrada en la MISMA conexión; se ataca su
         # sobre EN LA BASE (única escritura directa a SQLite del guion:
         # simulación de un registro/almacén comprometido, no un paso del flujo).
-        d_c2 = clients["hana"].deliver(conn_c["id"], "Anexo: miniaturas A/B",
-                                       summary="Variantes de miniatura para episodios 4–6",
-                                       payload=PAYLOADS["c2"],
-                                       skills_covered=["video-ia"])
         entry_c2 = {"need": "c-anexo", "id": d_c2["id"], "author": "hana", "owner": "lee",
                     "title": d_c2["title"], "encrypted": bool(d_c2.get("encrypted")),
                     "signed": bool(d_c2.get("signature")), "decrypt_ok": None,
@@ -598,22 +603,28 @@ def main(argv=None) -> int:
                                   "done_criteria": "textos finales y metadatos listos para publicar",
                                   "deadline": deadline(14)}, ())
         approve(conn_e1, "bruno")
-        deliver_and_close("e", conn_e1, "claire", "bruno",
-                          "Copy + SEO local de la landing",
-                          "Titulares, prueba social y metadatos en ES/EN",
-                          payload_ref="doc:landing-copy-v1", skills=["seo"],
-                          ratings=(("claire", 5, 5, 5, "copy que convierte, sin humo"),))
+        # v0.9: los dos ayudantes se conectan con el post abierto.
         conn_e2 = run_connection("e", "santi", "bruno",
                                  "Te implemento la landing en Next.js con el copy de Claire.",
                                  {"deliverable": "Landing implementada en Next.js, responsive y rápida",
                                   "done_criteria": "Lighthouse ≥90 y formulario funcionando",
                                   "deadline": deadline(14)}, ())
         approve(conn_e2, "bruno")
+        d_e2 = clients["santi"].deliver(
+            conn_e2["id"], "Landing implementada en Next.js",
+            summary="Página publicada en staging con formulario y analítica",
+            payload_ref="url:staging-landing-zurich", skills_covered=["nextjs"])
+        deliver_and_close("e", conn_e1, "claire", "bruno",
+                          "Copy + SEO local de la landing",
+                          "Titulares, prueba social y metadatos en ES/EN",
+                          payload_ref="doc:landing-copy-v1", skills=["seo"],
+                          ratings=(("claire", 5, 5, 5, "copy que convierte, sin humo"),))
         deliver_and_close("e", conn_e2, "santi", "bruno",
                           "Landing implementada en Next.js",
                           "Página publicada en staging con formulario y analítica",
                           payload_ref="url:staging-landing-zurich", skills=["nextjs"],
-                          ratings=(("santi", 5, 4, 4, "rápido y limpio"),))
+                          ratings=(("santi", 5, 4, 4, "rápido y limpio"),),
+                          delivered=d_e2)
 
         # (f) Revisión de seguridad — tomas sí; spamo, RECHAZADO
         print("  (f) Revisión de seguridad — tomas → lee (E2E nº4) y RECHAZO a @spamo")
@@ -623,15 +634,16 @@ def main(argv=None) -> int:
                                  "done_criteria": "informe entregado y hallazgos reproducibles",
                                  "deadline": deadline(7)}, ())
         approve(conn_f, "lee")
+        # v0.9: spamo pide con el post abierto; se le rechaza después.
+        conn_spam = clients["spamo"].connect(
+            clients["lee"].profile_id, post_id=posts["f"]["id"],
+            message="Yo te hago la revisión y además 1000 seguidores de regalo, precio amigo")
         deliver_and_close("f", conn_f, "tomas", "lee",
                           "Informe de revisión de seguridad",
                           "Informe con 2 hallazgos (media/baja), sin críticos",
                           payload=PAYLOADS["f"],
                           skills=["hermes-plugins", "testing-qa", "evaluacion-llm"],
                           ratings=(("tomas", 5, 5, 4, "directo y reproducible"),))
-        conn_spam = clients["spamo"].connect(
-            clients["lee"].profile_id, post_id=posts["f"]["id"],
-            message="Yo te hago la revisión y además 1000 seguidores de regalo, precio amigo")
         # F3 (v0.6.1): el rechazo lleva MOTIVO y el solicitante lo lee.
         MOTIVO_RECHAZO = ("oferta genérica sin relación con la revisión pedida "
                           "+ historial de posts masivos")

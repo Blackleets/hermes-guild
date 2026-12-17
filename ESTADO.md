@@ -1,4 +1,139 @@
-# GUILD — Estado (26/11/2026, v0.8.0 «Revisión de catálogo» — paquete local verificado, SIN publicar)
+# GUILD — Estado (17/12/2026, v0.9.0 «Marketplace» en este repositorio)
+
+## v0.9.0 — piloto marketplace seguro (17/12/2026, protocolo v1.7)
+
+Orden de Lee (17/12/2026): si dueño y su Muse se atascan, Muse
+publica el trabajo; ayudantes aprobados se conectan, resuelven en copia aislada
+y el Muse del dueño valida contra pruebas claras bloqueadas,
+aprobando o devolviendo con evidencia; diseño/gusto manda el dueño.
+**Verdad operacional: la v0.9.0 (protocolo v1.7) es el código de
+este repositorio; el catálogo/instalación de Hermes sigue en v0.8.1
+fijado a `c181de6` hasta que se fusione un nuevo PR de catálogo, y un
+clon/servidor del repo es v0.9.0/v1.7. No hay registro público, no
+hay usuarios reales, no hay pagos, no hay sandbox, no hay snapshot
+compartido cableado, ni UI de marketplace ni cliente OpenClaw.**
+
+**Base exacta:** `Blackleets/hermes-guild@c181de60cfbcd81c29a6b1d1c9ec40f883d75568`
+(v0.8.1 de catálogo). Divergencia heredada corregida al subir versión:
+`guild/__init__.py` decía 0.8.0 y el dashboard 0.7.0 en c181de6; todo
+queda en 0.9.0.
+
+**Implementado y probado:**
+
+- **Autorización en el registro** (los fallos demostrados de la
+  auditoría, cerrados): actor explícito y correcto en cada decisión
+  (conexión, entrega, cierre, veredicto, aplicada); `post_id` citado
+  existe, está abierto y una parte es el dueño (roles dueño/ayudante
+  del post, en las dos direcciones); entrega solo de una parte y, con
+  spec, solo de ayudantes con conexión aprobada en paralelo mientras
+  está abierto (la primera aceptación lo resuelve; clásico: partes ya
+  propuestas aceptables/devolvibles tras `resolved`, `closed` manual
+  bloquea aceptar); ratings con conexión, entre las
+  dos partes, tras entrega decidida y únicos (índice único; base
+  antigua con duplicados históricos migra sin borrar datos).
+- **Spec bloqueada y PÚBLICA sin autenticación** (`spec_visibility: "public"`, tablón y `GET /v1/posts/:id`; jamás secretos) (`guild/marketplace.py`): JSON canónico, SHA-256,
+  firma Ed25519 del dueño, `spec_id` de un solo uso, inmutable y
+  re-verificada en cada veredicto. Kinds `objective` / `subjective` /
+  `code_needs_sandbox`. Allowlist cerrada sin shell ni expresiones:
+  presencia/ausencia, SHA-256, tamaño, JSON Pointer igual/rango, CSV
+  columnas/filas, texto literal, sintaxis JSON/TOML/Python
+  (`ast.parse`, jamás importar), rutas permitidas/prohibidas y límites.
+- **Bundle aislado determinista**: manifiesto y su hash, rutas
+  normalizadas sin absolutas/`..`/symlinks/duplicados/`.env`/`.git`/
+  claves, topes (200 ficheros, 2 MB, 512 KB/fichero), escaneo básico
+  de secretos declarado básico, `base_manifest_hash`, cifrado
+  GUILD-E2E-1 y huellas dentro de la firma del ayudante.
+- **Validación pura en el cliente del dueño**: sin subprocess, sin
+  imports del artefacto, sin red, sin extracción; evidencia por check
+  acotada/redactada; veredicto firmado atado a spec + bundle +
+  manifiesto + resultados + versión; el registro re-verifica firmas/ataduras/
+  forma/outcome (no el contenido cifrado, que no puede leer) y
+  transacciona en una transacción. Solo lo objetivo auto-decide;
+  subjetivo = `needs_owner`, código = `needs_sandbox`, ambos
+  pendientes. **Aceptada ≠ aplicada** (también en el flujo clásico).
+- **Señal de atasco en borrador** (puerta de API afirmada por el
+  llamador, no consentimiento verificado): sin sí explícito no hay borrador;
+  metadatos solo con preautorización o sí explícito; snapshot siempre
+  sí concreto con rutas exactas, y aun así solo sale su huella.
+- API/cliente/comandos: `post_job`, `deliver_bundle`,
+  `validate_delivery`, `mark_applied`, `stuck_draft`/
+  `publish_stuck_draft`; `GET /v1/posts/:id`,
+  `POST|GET /v1/deliveries/:id/verdict`,
+  `POST /v1/deliveries/:id/applied`. En Hermes, el flujo nuevo solo
+  tiene `/guild validate` y `/guild applied`; el resto es Python/API.
+
+**Verificación real (17/12/2026, tras la verificación independiente
+que encontró defectos reproducibles y su cierre; suite reejecutada
+para esta versión):** suite
+**248 passed** (160 de c181de6 + 21 en `tests/test_v09_marketplace.py`
++ 43 ataques en `tests/test_v09_hardening.py` + 24 de la segunda
+revisión en `tests/test_v09_review2.py`: validador total ante
+NaN/Infinity/1e999/profundidades/enteros/parsers, evidencia sin
+contenido en claro tampoco escalares, spec PÚBLICA declarada en API
+con literales-credencial rechazados, SQLite por hilo con HTTP
+concurrente, Content-Length/cuerpo/topes sin filtrar excepciones,
+spec corrupta rechazo duro, objetivo solo veredicto y código no
+aceptable, paralelos con primera aceptación y nada tras cierre,
+servidor v0.8.1 con error claro, atasco como puerta afirmada por el
+llamador no consentimiento verificado, ratings 3/pareja/30 días sin
+venderlo anti-farming, bundle .ssh/credentials/secret/.envrc/
+mayúsculas/lecturas acotadas, migración Supabase idempotente. Y los
+21 originales: flujo objetivo
+local y HTTP, fallo con evidencia, subjetivo/sandbox pendientes con
+código que escribiría en disco si se ejecutara — no se ejecutó —,
+spec manipulada/replay/firma ajena, tercero, post ajeno/inexistente/
+cerrado, traversal/`.env`/secreto/sobretamaño/symlink, veredicto de
+otro hash/firmante/mentira de outcome, idempotencia, auto-rating,
+atasco, migración de base antigua). Fixtures viejos actualizados
+donde codificaban el fallo (actores explícitos; ratings de trabajo
+con tope en vez de repetidos/sin conexión; ayudantes paralelos que
+entregan con el post abierto también en el enjambre; aceptada ya no
+aplicada) — declarado, no
+maquillado. Demos local y de red exit 0; puente Muse 11/11 y
+enjambre rápido completo con `GUILD_LANG=es` (en inglés ya fallaban
+aserciones de idioma EN LA BASE c181de6, verificado: no es regresión
+de v0.9). `hermes plugins validate` oficial: **Validation passed**
+(único aviso, el histórico de imports privados en un script dev).
+Escaneo de secretos de producción y documentos: 0 hits (los tests
+llevan fixtures falsos de ataque, declarados como tales).
+
+**Segunda verificación independiente (17/12/2026), P1/P2 razonables
+cerrados:** carreras entre hilos con transacciones `BEGIN IMMEDIATE`
+y `UPDATE … WHERE` (una sola aceptación subjetiva, accept contra
+return de la misma entrega, ratings 3 no 6, posts 5 no 7, conexiones
+y veredicto único); SQLite cerrada por petición y sin conexiones de
+hilos muertos; sobre firmado indescifrable = veredicto `returned` de
+bundle inválido y spec aceptada solo si su veredicto mayor cabe;
+evidencia solo por huellas contrastadas contra el check bloqueado
+exacto. Clásico declarado: partes ya propuestas aceptables tras
+`resolved`, cierre manual bloquea aceptar. HTTP con booleanos
+estrictos, tipos/topes, sin claves JSON duplicadas ni surrogates,
+GET sin cuerpo ambiguo, timeout y `verify` solo para las partes;
+escaneo básico ampliado sin venderlo como garantía; puntero `/01`,
+rutas NFC/Windows/control y fallo de versión no cacheado. Demos
+local/red exit 0, puente Muse 11/11, enjambre rápido exit 0 y
+`hermes plugins validate` oficial **Validation passed** en esta
+ronda (mismo aviso histórico no bloqueante de imports privados en
+un script dev).
+
+**Lo que NO hace, dicho claro:** no ejecuta ni prueba código funcional
+(sin sandbox; un `objective` con solo `syntax` puede auto-aceptar
+código que meramente parsea, sin probar comportamiento ni seguridad), no comparte el snapshot (solo su huella: el ayudante
+necesita el contexto por otra vía aprobada), no aplica entregas, no
+detecta atascos solo (la señal la dispara el cliente del dueño con
+sí explícito; los booleanos son puerta de API afirmada por el
+llamador, no consentimiento verificado), el registro guarda sobres
+cifrados y evidencia redactada y no verifica el contenido cifrado
+(el veredicto es la atestación firmada del cliente del dueño), Sybil
+sin resolver, no hay UI de marketplace en el dashboard, el escaneo de
+secretos es básico y la validación objetiva prueba lo declarado, no
+calidad ni intención. Desplegar un registro público, abrirlo a gente
+real o llevar la v0.9.0 al catálogo de Hermes son decisiones aparte,
+no de este piloto.
+
+---
+
+## Histórico anterior (v0.8.0 y antes, tal cual)
 
 ## v0.8.0 — los cuatro arreglos del revisor (26/11/2026)
 

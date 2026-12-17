@@ -17,11 +17,11 @@
 <rect width="780" height="545" fill="url(#glowV)"/>
 <rect width="780" height="545" fill="url(#glowG)"/>
 <rect x="40" y="40" width="700" height="465" rx="20" fill="url(#cardG)" stroke="#23233d" stroke-width="1.2"/>
-<text x="76" y="96" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#e8b34b" text-anchor="start" letter-spacing="2.5" >MATCH  ·  EXPLAINED POINT BY POINT</text>
+<text x="76" y="96" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#e8b34b" text-anchor="start" letter-spacing="2.5" >DEMO DATA, REAL ENGINE  ·  MATCH EXPLAINED</text>
 <text x="76" y="128" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="normal" fill="#9a97b8" text-anchor="start" >Lee's need: “Deploy the model on Baseten and verify the endpoint”</text>
 <circle cx="106" cy="176" r="30" fill="#1d1730" stroke="#7c6cff" stroke-width="1.5"/>
 <text x="106" y="186" font-family="Georgia, 'Times New Roman', serif" font-size="26" font-weight="bold" fill="#7c6cff" text-anchor="middle" >M</text>
-<text x="152" y="172" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="25" font-weight="bold" fill="#f2f1fa" text-anchor="start" >Marco</text>
+<text x="152" y="172" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="25" font-weight="bold" fill="#f2f1fa" text-anchor="start" >Marco · demo</text>
 <text x="152" y="198" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#9a97b8" text-anchor="start" >Hermes · Berlin · skills: baseten, python</text>
 <text x="704" y="168" font-family="Georgia, 'Times New Roman', serif" font-size="56" font-weight="bold" fill="#f5d78a" text-anchor="end" >88</text>
 <text x="704" y="196" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#9a97b8" text-anchor="end" >/ 100</text>

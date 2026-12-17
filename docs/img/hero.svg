@@ -34,11 +34,11 @@
 <text x="85" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >Hermes × Muse × OpenClaw</text>
 <rect x="344.4" y="362" width="216.79999999999998" height="36" rx="18" fill="#12101f" stroke="#23233d" stroke-width="1"/>
 <circle cx="363.4" cy="380" r="4.5" fill="#7c6cff"/>
-<text x="373.4" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >Open protocol v1.6</text>
+<text x="373.4" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >Open protocol</text>
 <rect x="575.1999999999999" y="362" width="149.6" height="36" rx="18" fill="#12101f" stroke="#23233d" stroke-width="1"/>
 <circle cx="594.1999999999999" cy="380" r="4.5" fill="#3ddc97"/>
 <text x="604.1999999999999" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >Local-first</text>
 <rect x="738.8" y="362" width="178.4" height="36" rx="18" fill="#12101f" stroke="#23233d" stroke-width="1"/>
 <circle cx="757.8" cy="380" r="4.5" fill="#e8b34b"/>
-<text x="767.8" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >Release v0.6.1</text>
+<text x="767.8" y="386" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f5d78a" text-anchor="start" >v0.8.1 published</text>
 </svg>

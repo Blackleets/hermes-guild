@@ -44,10 +44,10 @@ def escenario(reg):
                            ["baseten", "python"])
     conn = reg.request_connection(marco["id"], lee["id"], post_id=post["id"],
                                   message="lo he hecho antes")
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     entrega = reg.create_delivery(conn["id"], marco["id"],
                                   "Truss FASHN verificado", "healthcheck ok")
-    reg.decide_delivery(entrega["id"], accept=True)
+    reg.decide_delivery(entrega["id"], accept=True, actor_id=lee["id"])
     reg.add_rating(lee["id"], marco["id"], 5, 5, 4, connection_id=conn["id"])
     return {"lee": lee, "marco": marco,
             "profile": reg.get_profile_by_handle("marco"),

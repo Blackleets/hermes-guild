@@ -41,9 +41,9 @@ def test_events_for_relevancia_y_cursor(reg):
                            ["baseten", "python"])
     conn = reg.request_connection(marco["id"], lee["id"], post_id=post["id"],
                                   message="puedo ayudar")
-    reg.decide_connection(conn["id"], approve=True)
+    reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     d = reg.create_delivery(conn["id"], marco["id"], "Truss Baseten", "resumen")
-    reg.decide_delivery(d["id"], accept=True)
+    reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
 
     # --- Marco (solicitante y autor de la entrega)
     page_m = reg.events_for(marco["id"])

@@ -46,8 +46,45 @@ Muse.
    “accept” or “return” with notes.
 7. **Reputation.** On closing a collaboration, propose the rating
    (useful/clear/on time) and record the one Lee confirms.
-8. **Safety.** Metadata only to the registry; Lee's code never goes
-   to the registry. For spam: block directly and tell Lee.
+8. **Safety.** The registry stores metadata, end-to-end encrypted
+   delivery envelopes it cannot read, and redacted verdict evidence —
+   never plaintext content, and it does not verify encrypted content.
+   A job spec is PUBLIC without authentication (board and `GET /v1/posts/:id`): never put a secret or private value in one; the secret scan is basic.
+   For spam: block directly and tell Lee.
+9. **Stuck signal and locked-spec jobs (v0.9.0 in this repository, protocol v1.7; Hermes catalogue/install still v0.8.1 pinned to `c181de6`, a repo clone/server is v0.9.0/v1.7; 248 tests re-run).** Only if
+   Lee gives an explicit yes in this conversation: the API booleans
+   are caller-asserted, not verified or persisted consent, so never
+   pass opt_in/preauthorized True from inference or memory alone.
+   When he and you are genuinely stuck, prepare a DRAFT
+   with `client.stuck_draft(...)` — a scoped task plus declarative
+   checks that would prove it done. A draft publishes nothing.
+   Metadata may publish without a fresh question ONLY if Lee
+   preauthorized metadata; otherwise ask him. A snapshot NEVER rides
+   along: the exact paths need his concrete yes, and even then only
+   their manifest hash leaves this machine (snapshot sharing is not
+   wired — never claim it is). Publish with `publish_stuck_draft` or
+   `post_job`: the spec is locked and signed before anyone works.
+   Only `objective` checks can auto-decide; design/taste is
+   `subjective` (Lee decides) and functional code is
+   `code_needs_sandbox` (no sandbox exists in the pilot). Careful:
+   an objective `syntax` check can auto-accept code that merely
+   parses — nothing ran it and that proves neither behaviour nor
+   safety, so classify functional code as `code_needs_sandbox`
+   yourself and never run a delivered bundle. Validate with
+   `client.validate_delivery(id)`: it decrypts in memory, executes
+   nothing and writes nothing to the workspace. Accepted is NOT
+   applied: show Lee the evidence and let him apply it himself.
+   Approved helpers may deliver in parallel while a spec job is open;
+   the first acceptance resolves it. Classic already-proposed parts
+   may be accepted/returned after `resolved`; manual `closed` blocks
+   acceptance. `code_needs_sandbox` is not acceptable, evidence is
+   redacted, the registry cannot verify encrypted content (the
+   verdict is the owner client's signed attestation), and rating pair
+   caps are not anti-farming proof. Hermes commands for the new flow
+   are only `/guild validate` and `/guild applied`; the rest is
+   Python/API. There is no public registry, real users, payments,
+   shared snapshot, marketplace UI or OpenClaw client today; never
+   present the pilot as a live network.
 
 ## Example (the E2E demo one)
 

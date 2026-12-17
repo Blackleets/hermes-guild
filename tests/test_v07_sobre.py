@@ -49,7 +49,7 @@ def _setup(tmp_path, monkeypatch):
                                skills_offered=["baseten"], languages=["es"])
     lee_id = reg.get_profile_by_handle("lee")["id"]
     conn = reg.request_connection(marco["id"], lee_id, message="colaboro")
-    reg.decide_connection(conn["id"], True)
+    reg.decide_connection(conn["id"], True, actor_id=lee_id)
     reg.close()
     return commands, conn["id"], marco
 
@@ -141,7 +141,7 @@ def test_sobre_tocado_mac_rechaza_y_el_registro_no_acepta(tmp_path, monkeypatch)
     assert reg.verify_delivery(d["id"])["envelope_ok"] is False
     # …el registro NO deja aceptar la entrega manipulada…
     with pytest.raises(GuildError):
-        reg.decide_delivery(d["id"], True)
+        reg.decide_delivery(d["id"], True, actor_id=marco["id"])
     assert reg.get_delivery(d["id"])["status"] == "proposed"
     reg.close()
     # …y el dueño, al intentar abrirla, la rechaza por MAC.

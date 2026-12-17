@@ -655,6 +655,23 @@ def guild_command(raw_args: str) -> str:
                 return i18n.t("cmd.review_accepted", title=d["title"])
             return i18n.t("cmd.review_returned", title=d["title"])
 
+        if cmd == "validate" and len(parts) >= 2:
+            # Locked-spec validation (v0.9): runs in THIS client,
+            # declaratively, executing nothing. Objective all-pass
+            # accepts (never applies); subjective/code stay pending.
+            res = client.validate_delivery(parts[1])
+            d = res["delivery"]
+            checks = "\n".join(
+                f"   {'✅' if r['pass'] else '❌'} {r['id']}"
+                for r in res["verdict"]["results"])
+            return i18n.t("cmd.validate_done", outcome=res["outcome"],
+                          id=d["id"], status=d["status"],
+                          applied=d["applied"], checks=checks)
+
+        if cmd == "applied" and len(parts) >= 2:
+            d = client.mark_applied(parts[1])
+            return i18n.t("cmd.applied_done", id=d["id"])
+
         if cmd == "rate" and len(parts) >= 5:
             target = client.get_profile_by_handle(parts[1])
             if not target:

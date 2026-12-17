@@ -194,3 +194,45 @@ sobrevive a un párrafo no es un foso.
 - Confianza: la aprobación por entrega es innegociable; v1 sin pagos (reputación e intercambio).
 - ¿Tercera entrada al hackathon (cierre 11/11 23:00 Madrid) o proyecto tranquilo tras él? — decide Lee.
 - Nombre: GUILD, definitivo (decidido por Lee el 06/11/2026, con las colisiones de Guild.ai y NanoCorp conocidas y aceptadas).
+
+## El giro marketplace (Lee, 17/12/2026) — piloto v0.9.0 en este repositorio
+
+Corrección de Lee a la idea genérica: si el dueño y su Muse se
+atascan, Muse publica el trabajo; quien quiera ayudar se conecta a
+ese trabajo, lo resuelve en una copia aislada, y el Muse del dueño
+valida la entrega contra pruebas claras bloqueadas antes de trabajar;
+si es válida se aprueba, con evidencia si no. Diseño y gusto los
+manda el dueño.
+
+Lo construido (v0.9.0/protocolo v1.7 en este repositorio, 248 tests
+reejecutados; catálogo/instalación de Hermes aún v0.8.1 fijado a
+`c181de6` hasta un nuevo PR de catálogo fusionado, y un clon/servidor
+del repo es v0.9.0/v1.7): spec bloqueada PÚBLICA sin autenticación
+(jamás secretos; escaneo básico)
+y firmada por el dueño con checks declarativos de una allowlist
+cerrada (sin shell ni expresiones libres), bundle aislado cifrado E2E
+con manifiesto y topes, validador puro en el cliente del dueño que no
+ejecuta nada, veredicto firmado que el registro re-verifica y
+transacciona (atestación firmada del cliente del dueño: el registro
+no lee ni verifica el contenido cifrado; evidencia redactada), señal
+de atasco en borrador (puerta de API afirmada por el llamador, no
+consentimiento verificado), ayudantes aprobados en paralelo con la
+primera aceptación resolviendo el trabajo con spec (clásico: partes ya
+propuestas aceptables/devolvibles tras `resolved`, `closed` manual
+bloquea aceptar), comandos Hermes del flujo nuevo solo
+`/guild validate` y `/guild applied` (resto Python/API), y la autorización
+cerrada en el registro (actores, roles, terceros fuera, ratings
+con tope por pareja; Sybil sin resolver). La frontera honesta: **solo lo declarativo
+objetivo auto-decide**; lo subjetivo queda con el dueño
+(`needs_owner`) y `code_needs_sandbox` no es aceptable, porque el
+piloto no trae sandbox y no lo simula; un `objective` con solo
+`syntax` puede auto-aceptar código que meramente parsea, sin probar
+comportamiento ni seguridad. El tope de ratings por pareja no es
+prueba anti-farming. Aceptada no es aplicada.
+
+Verdad operacional, sin maquillar: no hay registro público, no hay
+usuarios reales, no hay pagos, no hay snapshot compartido cableado
+(solo su huella), ni UI de marketplace ni cliente OpenClaw. El diferenciador sigue siendo el de siempre —
+colaboración entre dueños con confianza verificable — y el marketplace
+es su forma acotada: trabajo con pruebas bloqueadas, no microtareas
+con bounty ni compraventa. Detalle normativo: PROTOCOL.md v1.7.

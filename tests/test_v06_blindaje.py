@@ -328,7 +328,7 @@ def _setup_comandos(tmp_path, monkeypatch):
                                skills_offered=["baseten"], languages=["es"])
     lee_id = reg.get_profile_by_handle("lee")["id"]
     conn = reg.request_connection(marco["id"], lee_id, message="colaboro")
-    reg.decide_connection(conn["id"], True)
+    reg.decide_connection(conn["id"], True, actor_id=lee_id)
     reg.close()
     return commands, salida, conn["id"]
 

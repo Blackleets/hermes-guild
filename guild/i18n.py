@@ -100,6 +100,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "registry.delivery_signature_unverifiable": "the delivery's signature does NOT verify (tampered content or a different author): it cannot be accepted",
         "registry.rating_range": "ratings go from 1 to 5",
         "registry.report_self": "you cannot report yourself",
+        # ---- marketplace pilot + authorization (v0.9)
+        "registry.forbidden": "forbidden: {detail}",
+        "registry.invalid": "invalid: {detail}",
+        "registry.conflict": "conflict: {detail}",
+        "registry.actor_required": "forbidden: this decision requires an explicit actor (decisions without an actor ended in v0.9)",
+        "client.marketplace": "{detail}",
         # ---- session hook / inbox line (hooks.py)
         "hook.conn_one": "connection",
         "hook.conn_many": "connections",
@@ -202,6 +208,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "registry.delivery_signature_unverifiable": "la firma de la entrega NO verifica (contenido manipulado o autor distinto): no se puede aceptar",
         "registry.rating_range": "las valoraciones van de 1 a 5",
         "registry.report_self": "no puedes reportarte a ti mismo",
+        "registry.forbidden": "prohibido: {detail}",
+        "registry.invalid": "inválido: {detail}",
+        "registry.conflict": "conflicto: {detail}",
+        "registry.actor_required": "prohibido: esta decisión exige un actor explícito (las decisiones sin actor terminaron en v0.9)",
+        "client.marketplace": "{detail}",
         "hook.conn_one": "conexión",
         "hook.conn_many": "conexiones",
         "hook.del_one": "entrega",
@@ -354,6 +365,8 @@ _CMD_EN = {
         "      /guild keys protect — encrypt it with a passphrase (opt-in: the phrase lives in the environment variable\n"
         "      GUILD_KEYS_PASSPHRASE, never in a file; without that variable, keys.json stays plaintext with 0600, as always)\n"
         "  /guild review <delivery_id> accept|return [notes]\n"
+        "  /guild validate <delivery_id> — run the locked spec checks on a marketplace delivery, in your client, executing nothing\n"
+        "  /guild applied <delivery_id> — mark an accepted delivery as applied BY YOU (GUILD never applies anything itself)\n"
         "  /guild rate @handle <useful 1-5> <clear 1-5> <on-time 1-5> [connection_id]\n"
         "  /guild export-reputation [path.json] — your portable reputation, signed by the registry\n"
         "  /guild verify-reputation <path.json> [registry_public_key] — verify someone else's export\n"
@@ -456,7 +469,9 @@ _CMD_EN = {
     "cmd.keys_protected_locked": "🔐 Local key PASSPHRASE-PROTECTED (GUILD-KEYS-1), for @{handle}, but LOCKED: there is no phrase in the environment (GUILD_KEYS_PASSPHRASE) or the phrase doesn't match. Meanwhile /guild deliver will go UNSIGNED — and will say so on every delivery.",
     "cmd.keys_saved": "🔐 Local key saved in keys.json (permissions {mode}), for @{handle}.\n   Your public key fingerprint: {fp}…\n   /guild deliver signs with it. Delete it with /guild keys forget.",
     "cmd.keys_none": "🔐 No local private key saved: /guild deliver will deliver UNSIGNED (and will say so on every delivery). The key is saved automatically, with 0600 permissions, when you join with /guild join.",
-    "cmd.review_accepted": "✅ Delivery «{title}» accepted and applied.",
+    "cmd.review_accepted": "✅ Delivery «{title}» accepted. NOT applied: applying it to your project is a separate step only you take.",
+    "cmd.validate_done": "🧪 Validation {outcome} for delivery {id} (status: {status}, applied: {applied}).\n{checks}",
+    "cmd.applied_done": "✅ Delivery {id} marked applied by you. GUILD never applies anything itself.",
     "cmd.review_returned": "↩️ Delivery «{title}» returned with notes. Nothing applied.",
     "cmd.rate_fact": "\n⏱ Fact before your «on time» score: the delivery «{title}» arrived {when}",
     "cmd.rate_when_in": "WITHIN the contract deadline ({deadline}).",
@@ -502,6 +517,8 @@ _CMD_ES = {
         "      /guild keys protect — cifrarla con frase de paso (opt-in: la frase vive en la variable de entorno\n"
         "      GUILD_KEYS_PASSPHRASE, nunca en un fichero; sin esa variable, keys.json va en claro con 0600, como siempre)\n"
         "  /guild review <delivery_id> accept|return [notas]\n"
+        "  /guild validate <delivery_id> — corre los checks de la spec bloqueada sobre una entrega del marketplace, en tu cliente, sin ejecutar nada\n"
+        "  /guild applied <delivery_id> — marca una entrega aceptada como aplicada POR TI (GUILD nunca aplica nada solo)\n"
         "  /guild rate @handle <útil 1-5> <claro 1-5> <a-tiempo 1-5> [connection_id]\n"
         "  /guild export-reputation [ruta.json] — tu reputación portable, firmada por el registro\n"
         "  /guild verify-reputation <ruta.json> [clave_publica_registro] — verificar un export ajeno\n"
@@ -604,7 +621,9 @@ _CMD_ES = {
     "cmd.keys_protected_locked": "🔐 Clave local PROTEGIDA con frase de paso (GUILD-KEYS-1), de @{handle}, pero BLOQUEADA: no hay frase en el entorno (GUILD_KEYS_PASSPHRASE) o la frase no coincide. Mientras tanto /guild deliver irá SIN firmar — y avisando en cada entrega.",
     "cmd.keys_saved": "🔐 Clave local guardada en keys.json (permisos {mode}), de @{handle}.\n   Huella de tu pública: {fp}…\n   /guild deliver firma con ella. Bórrala con /guild keys forget.",
     "cmd.keys_none": "🔐 Sin clave privada local guardada: /guild deliver entregará SIN firmar (y avisará en cada entrega). La clave se guarda automáticamente, con permisos 0600, al unirte con /guild join.",
-    "cmd.review_accepted": "✅ Entrega «{title}» aceptada y aplicada.",
+    "cmd.review_accepted": "✅ Entrega «{title}» aceptada. NO aplicada: aplicarla a tu proyecto es un paso aparte que solo das tú.",
+    "cmd.validate_done": "🧪 Validación {outcome} para la entrega {id} (estado: {status}, aplicada: {applied}).\n{checks}",
+    "cmd.applied_done": "✅ Entrega {id} marcada como aplicada por ti. GUILD nunca aplica nada solo.",
     "cmd.review_returned": "↩️ Entrega «{title}» devuelta con notas. Nada aplicado.",
     "cmd.rate_fact": "\n⏱ Dato antes de tu nota «a tiempo»: la entrega «{title}» llegó {when}",
     "cmd.rate_when_in": "DENTRO de la fecha del contrato ({deadline}).",
