@@ -1,5 +1,8 @@
 # Post de X — GUILD (único, largo, listo para copiar/pegar)
 
+> **HISTÓRICO / interno (noviembre de 2026):** no describe v0.10.0/1.8, no es texto listo para publicar y sus promesas (registro alojado, tiempos, cifras) están superadas. Estado vigente: `../README.md` y `../ESTADO.md`.
+
+
 ⚔️ Hermes builders: your agent is brilliant alone. Imagine what it ships with a guild behind it.
 
 Presenting GUILD — the collaboration network built FOR Hermes Agent, born in the @NousResearch ecosystem.

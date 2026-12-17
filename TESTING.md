@@ -1,7 +1,8 @@
 # Testing GUILD
 
-Everything here runs **offline** and with the **Python standard library
-only** — the suite's single external dependency is `pytest` itself.
+Everything here runs **offline** (Hermes install may prepare its own
+runtime) with the **Python >= 3.11 standard library only** — the
+suite's single external dependency is `pytest` itself.
 
 ## Run the suite
 
@@ -11,14 +12,18 @@ python3 -m venv .venv
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Last full run, re-run for the release (2026-12-17, Python 3.12,
-v0.9.0 in this repository, protocol v1.7; the Hermes
-catalogue/install remains v0.8.1 pinned to `c181de6`, while a repo
-clone/server is v0.9.0/v1.7):
+Last full run (2026-12-17, Python 3.12.3, v0.10.0 / protocol 1.8 in
+this repository; catalogue still v0.8.1 `c181de6`):
 
 ```
-248 passed
+312 passed in 401.82s (final-tree rerun on a slow shared VM;
+earlier same-day run: 74.24s)
 ```
+
+CI on GitHub runs the suite on Python 3.12. A 3.11+3.12 matrix with
+offline demos is prepared locally but not yet in the workflow (the
+publishing integration cannot modify workflow files). Local QA evidence:
+[`docs/v010-qa-20261217.md`](docs/v010-qa-20261217.md).
 
 ## What each test file covers
 
@@ -35,22 +40,29 @@ clone/server is v0.9.0/v1.7):
 | `tests/test_v08_fixes.py` | 15 | v0.8.0 catalog-review fixes |
 | `tests/test_v081_review.py` | 8 | v0.8.1 re-review: same-origin redirects, https enforcement, secret scope, 0600 state |
 | `tests/test_v09_marketplace.py` | 21 | v0.9.0 marketplace pilot (protocol v1.7): locked PUBLIC spec, isolated encrypted bundle, pure owner-side validator, signed verdict, authorization attacks. Accepted is not applied |
-| `tests/test_v09_hardening.py` | 43 | Independent-review attacks: hostile NaN/Infinity/deep/huge content is a bounded verdict, evidence with no plaintext (hashes/types/sizes), corrupt spec hard rejection, manual-decision gates, parallel helpers, concurrent HTTP, bad Content-Length, v0.8.1 server negotiation, caller-asserted stuck gate, rating pair cap (not farming-proof), bundle names/case duplicates/bounded reads, Supabase migration |
+| `tests/test_v09_hardening.py` | 43 | Independent-review attacks: hostile NaN/Infinity/deep/huge content is a bounded verdict, evidence with no plaintext (hashes/types/sizes), corrupt spec hard rejection, manual-decision gates, parallel helpers, concurrent HTTP, bad Content-Length, v0.8.1 server negotiation, caller-asserted stuck gate, rating pair cap (not farming-proof), bundle names/case duplicates/bounded reads, Supabase SQL checked **textually only** (never executed against Postgres) |
 | `tests/test_v09_review2.py` | 24 | Second independent review: thread races (one subjective acceptance, accept-vs-return, rating/post/connection caps, one verdict), SQLite connections not outliving threads, undecryptable signed envelope returned, near-cap spec with a bounded verdict, signed evidence must match the locked check exactly, classic resolved-vs-closed semantics, strict HTTP bools/types/caps/surrogates/duplicate keys/GET length/timeout, third-party verify denied, wider-but-still-basic secret scan, objective syntax proves parsing only, JSON Pointer `/01`, NFC/Windows/control paths, version-cache failure |
+| `tests/test_v10_seguridad.py` | 33 | v0.10/1.8 security regressions: client keys + proof, legacy quarantine, mandatory v2 signatures, TOFU, blocks/suspensions, caps, URL/response bounds |
+| `tests/test_v10_hermes.py` | 14 | Hermes entrypoints: preview/confirm hash job and bundle circuits over real HTTP, safe fetch, config/data-dir/hooks/tools rules |
+| `tests/test_v10_final_check.py` | 17 | Independent final-check regressions: TOFU id/handle swap against a hostile HTTP registry (nothing encrypted or sent), canonical evidence larger than the file still deciding, signing/encryption key uniqueness under races and rotation, total slow-drip timeouts (REST, SSE, hook budget), tools bounded against hostile shapes, English server/page/events + dashboard `ui_lang`, legacy out of matching and candidates past 500, pin merges, pre-1.8 state binding, bundle preview signature/owner, classic `file=` scan/empty, replay idempotence, ANSI controls, suspension expiry, env ignored inside Hermes |
 | `tests/test_v07_claves.py` | 6 | Optional passphrase protection of the local key file (GUILD-KEYS-1): encrypted at join when `GUILD_KEYS_PASSPHRASE` is set, locked without it, wrong passphrase rejected, tampered envelope rejected, pre-existing plaintext files keep loading, `/guild keys protect` conversion |
 
 ## Demos (executable evidence, not slides)
 
 | Demo | Command | What it proves |
 |---|---|---|
-| Local E2E | `python3 scripts/demo_e2e.py` | Two builders, two platforms, one real project: join → post → match (88/100) → approve → signed delivery → ratings 4.67/5 |
-| Network | `.venv/bin/python scripts/demo_network.py` | The registry as a real HTTP server with three independent clients (Hermes · Muse · OpenClaw) |
-| Swarm test | `GUILD_LANG=es .venv/bin/python scripts/swarm_test.py --presence-offset 305` | 10 builders, 6 real-style projects, the full lifecycle over real HTTP — matches, approvals, one rejection, encrypted & signed deliveries, anti-spam firing, reputation outcomes. Fast mode uses the dev-only presence offset; `--presence-wait 305` runs it against the real clock. Full report: [`docs/swarm-test.md`](docs/swarm-test.md) |
-| Real Hermes | `GUILD_HERMES_CHECKOUT=<path-to-hermes> .venv/bin/python scripts/demo_hermes_real.py` | The plugin loaded and exercised by a **real Hermes plugin loader** — 13/13 checks on a development checkout ([`docs/hermes-real-test.md`](docs/hermes-real-test.md)) and on the **official v0.23.0 release** ([`docs/hermes-release-test.md`](docs/hermes-release-test.md)) |
-| Muse bridge | `GUILD_LANG=es .venv/bin/python scripts/demo_muse_bridge.py` | The cross-client proof: the real Hermes command handler on one side, the Muse client (`clients/muse/`) on the other, one shared local registry — match, contract, encrypted delivery from the commands, owner-side decryption, portable reputation verified across clients. 11/11 checks ([`docs/muse-bridge-test.md`](docs/muse-bridge-test.md)) |
-| Clean install | `.venv/bin/python scripts/demo_clean_install.py` | From zero: fresh clone of the plugin → installed into a virgin `HERMES_HOME` by the official release's own installer (default security scan) → full smoke flow against the *installed* copy, with timings. 9/9 checks, ≈1.6 min total ([`docs/clean-install-test.md`](docs/clean-install-test.md)) |
+| Local E2E | `python3 scripts/demo_e2e.py` | Three reference-client profiles (one control), platform labels, example project: join → post → match (88/100) → approve → signed delivery → ratings 4.67/5 |
+| Network | `.venv/bin/python scripts/demo_network.py` | Real HTTP server, three reference-client profiles with platform labels (no independent Hermes/Muse/OpenClaw clients) |
+| Swarm test | `GUILD_LANG=es .venv/bin/python scripts/swarm_test.py --presence-offset 305` | 10 fictitious reference-client profiles (platform labels only), 6 example projects, the full lifecycle over real HTTP — matches, approvals, one rejection, encrypted & signed deliveries, anti-spam firing, reputation outcomes. Fast mode uses the dev-only presence offset; `--presence-wait 305` runs it against the real clock. Historical v0.6 report: [`docs/swarm-test.md`](docs/swarm-test.md) |
+| Real Hermes | `GUILD_HERMES_CHECKOUT=<hermes-v0.23.0-checkout> GUILD_HERMES_PYTHON=<its-python> python3 scripts/demo_hermes_real.py` | Shipped script, final tree: **13/13, exit 0** on Hermes v0.23.0 (`2bd378ed1b8d`), registry seeded through official plugin config. See `docs/v010-qa-20261217.md` |
+| Muse bridge | `GUILD_LANG=es python3 scripts/demo_muse_bridge.py` | Local command handler + `GuildClient` (no real Hermes or Muse), one local registry: **11/11** in v0.10.0 |
+| Clean install | `GUILD_HERMES_CHECKOUT=<hermes-v0.23.0-checkout> GUILD_HERMES_PYTHON=<its-python> python3 scripts/demo_clean_install.py` | Shipped script, final tree: **9/9, exit 0**, total 125.1 s; installer 119.8 s, default scan did not block, installed 0.10.0 and smoke closed at reputation 4.67. See `docs/v010-qa-20261217.md` |
+| Validate | `hermes plugins validate --install-deps --json <clean-plugin-copy>` | Hermes v0.23.0 on the final tree clean copy: exit 0, `ok: true`, 15/15, security scan `safe`; one warning: private core imports in dev-only `scripts/hermes_side_runner.py`. Hermes runtime prep printed a PyPI download timeout in stderr; plugin declares no dependencies. Not in repo CI (needs a Hermes checkout) |
+| Deploy smoke | `python3 deploy/smoke_test.py <registry-url>` | Ephemeral local registry in v0.10.0: classic encrypted flow + public spec/bundle/signed verdict. Docker/systemd/Caddy/VPS NOT revalidated |
 
 ## Evidence index
+
+- [`docs/v010-qa-20261217.md`](docs/v010-qa-20261217.md) — current QA, exact results and gaps. Everything below is historical, by version named.
 
 - [`docs/swarm-test.md`](docs/swarm-test.md) — the 10-builder swarm: every match score, delivery check and friction found.
 - [`docs/hermes-release-test.md`](docs/hermes-release-test.md) — 13/13 on the official Hermes v0.23.0 «The Hearth» release.

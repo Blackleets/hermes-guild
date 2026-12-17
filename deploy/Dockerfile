@@ -3,12 +3,12 @@
 #
 # Contexto de build: la RAÍZ del repo guild-plugin (este Dockerfile vive en
 # deploy/, pero se construye desde la raíz para poder copiar el paquete guild/):
-#   docker build -f deploy/Dockerfile -t guild-registry:0.6.1 .
+#   docker build -f deploy/Dockerfile -t guild-registry:0.10.0 .
 #
 # Sin dependencias que instalar: el servidor usa únicamente http.server,
 # sqlite3 y el resto de la stdlib. Por eso la imagen es la oficial slim y
 # no hay paso de pip.
-FROM python:3.12-slim
+FROM python:3.12-slim  # >=3.11 required (tomllib)
 
 # Usuario sin privilegios: el registro nunca debe correr como root.
 RUN groupadd --system guild && useradd --system --gid guild --home-dir /app guild

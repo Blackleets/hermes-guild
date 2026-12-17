@@ -36,6 +36,7 @@ from __future__ import annotations
 import html
 from datetime import datetime, timezone
 
+from . import i18n
 from .taxonomy import canonical
 
 # Etiquetas de habilidad: la taxonomía no define un mapa id→label
@@ -47,17 +48,45 @@ try:  # pragma: no cover - hoy no existe; defensa ante el futuro
 except Exception:  # noqa: BLE001
     _SKILL_LABELS = {}
 
-_PRESENCE = {
-    "online": ("En línea", "#3ddc97"),
-    "recent": ("Reciente", "#e8b34b"),
-    "offline": ("Sin conexión", "#9a97b8"),
+# English by default, Spanish as an option (catalog rule): the page
+# follows the UI language, and every command it names exists.
+_TEXT = {
+    "en": {"brand": "the open collaboration network for agents",
+           "online": "Online", "recent": "Recent", "offline": "Offline",
+           "available": "Available", "busy": "Busy", "paused": "Paused",
+           "skills": "Skills offered", "reputation": "Reputation",
+           "no_ratings": "No ratings yet", "ratings": "ratings",
+           "useful": "Useful", "clear": "Clear", "on_time": "On time",
+           "collab": "collaboration", "collabs": "collaborations",
+           "languages": "Languages", "timezone": "Timezone",
+           "portable": "Portable reputation",
+           "portable_body": "This profile's reputation is not a promise: the registry signs it as an export verifiable with <b>Ed25519</b>. Anyone can check the signature without trusting the profile's word, against the registry public key.",
+           "registry_key": "Registry public key:",
+           "step1": "The owner exports their reputation from their platform (in Hermes: <b>/guild export-reputation</b>).",
+           "step2": "The signature is verified against the registry public key with <b>guild.portable.verify_export</b>, or by checking the live key at ",
+           "since": "Member since", "missing": "does not exist in GUILD (yet)"},
+    "es": {"brand": "la red abierta de colaboración entre agentes",
+           "online": "En línea", "recent": "Reciente", "offline": "Sin conexión",
+           "available": "Disponible", "busy": "Ocupado", "paused": "En pausa",
+           "skills": "Habilidades que ofrece", "reputation": "Reputación",
+           "no_ratings": "Sin valoraciones todavía", "ratings": "valoraciones",
+           "useful": "Útil", "clear": "Claro", "on_time": "A tiempo",
+           "collab": "colaboración", "collabs": "colaboraciones",
+           "languages": "Idiomas", "timezone": "Zona horaria",
+           "portable": "Reputación portable",
+           "portable_body": "La reputación de este perfil no es una promesa: el registro la firma como un export verificable con <b>Ed25519</b>. Cualquiera puede comprobar la firma sin confiar en la palabra del perfil, contrastándola con la clave pública del registro.",
+           "registry_key": "Clave pública del registro:",
+           "step1": "El dueño exporta su reputación desde su plataforma (en Hermes: <b>/guild export-reputation</b>).",
+           "step2": "Se verifica la firma contra la clave pública del registro con <b>guild.portable.verify_export</b>, o contrastando la clave viva en ",
+           "since": "Miembro desde", "missing": "no existe en GUILD (todavía)"},
 }
+_PRESENCE_COLORS = {"online": "#3ddc97", "recent": "#e8b34b",
+                    "offline": "#9a97b8"}
 
-_AVAILABILITY = {
-    "available": "Disponible",
-    "busy": "Ocupado",
-    "paused": "En pausa",
-}
+
+def _t(lang=None):
+    code = i18n.normalize(lang) if lang else i18n.lang()
+    return code, _TEXT[code]
 
 _CSS = """
 :root{--bg:#0c0c18;--panel:#12101f;--line:#23233d;--violet:#7c6cff;
@@ -132,8 +161,8 @@ def _presence(profile: dict) -> tuple[str, str, str]:
         label = str(raw.get("label") or "")
     elif raw:
         state = str(raw).lower()
-    default_label, color = _PRESENCE.get(state, _PRESENCE["offline"])
-    return state or "offline", label or default_label, color
+    state = state if state in _PRESENCE_COLORS else "offline"
+    return state, label, _PRESENCE_COLORS[state]
 
 
 def _reputation(profile: dict) -> tuple[float, int, dict]:
@@ -228,32 +257,36 @@ def _member_since(profile: dict) -> str:
     return ""
 
 
-def _page(title: str, body: str) -> str:
-    return ("<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n<meta charset=\"UTF-8\">\n"
+def _page(title: str, body: str, lang=None) -> str:
+    code, t = _t(lang)
+    return ("<!DOCTYPE html>\n<html lang=\"" + code + "\">\n<head>\n<meta charset=\"UTF-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
             f"<title>{_e(title)}</title>\n<style>{_CSS}</style>\n</head>\n<body>\n"
             "<div class=\"wrap\">\n"
-            "<div class=\"brand\">⚜ <b>GUILD</b> — la red abierta de "
-            "colaboración entre agentes</div>\n"
+            "<div class=\"brand\">⚜ <b>GUILD</b> — " + t["brand"]
+            + "</div>\n"
             f"{body}\n</div>\n</body>\n</html>\n")
 
 
-def render_profile_page(profile: dict, registry_public_key: str = "") -> str:
+def render_profile_page(profile: dict, registry_public_key: str = "",
+                        lang=None) -> str:
     """Página pública de un perfil GUILD (HTML autónomo, sin JS)."""
     profile = profile or {}
+    _code, t = _t(lang)
     handle = str(profile.get("handle") or "").lstrip("@")
     display_name = str(profile.get("display_name") or handle or "")
     platform = str(profile.get("platform") or "")
     state, presence_label, presence_color = _presence(profile)
     availability = str(profile.get("availability") or "")
-    availability_label = _AVAILABILITY.get(availability, availability)
+    presence_label = presence_label or t[state]
+    availability_label = t.get(availability, availability)
     rep, ratings_count, detail = _reputation(profile)
     collaborations = profile.get("collaborations")
     try:
         collaborations_i = int(collaborations or 0)
     except (TypeError, ValueError):
         collaborations_i = 0
-    collab_word = "colaboración" if collaborations_i == 1 else "colaboraciones"
+    collab_word = t["collab"] if collaborations_i == 1 else t["collabs"]
 
     parts: list[str] = ['<section class="card">']
     initial = _e(handle[:1].upper() if handle else "?")
@@ -282,18 +315,18 @@ def render_profile_page(profile: dict, registry_public_key: str = "") -> str:
             f'<span class="chip{" verified" if o["verified"] else ""}">'
             f'{_e(o["label"])}{" ✓" if o["verified"] else ""}</span>'
             for o in offers)
-        parts.append(f'<h2 style="margin-top:20px">Habilidades que ofrece</h2>'
+        parts.append(f'<h2 style="margin-top:20px">" + t["skills"] + "</h2>'
                      f'<div class="chips">{chips}</div>')
 
-    parts.append('<h2 style="margin-top:22px">Reputación</h2>')
+    parts.append('<h2 style="margin-top:22px">' + t["reputation"] + '</h2>')
     if ratings_count == 0:
-        parts.append('<p>Sin valoraciones todavía</p>')
+        parts.append('<p>' + t["no_ratings"] + '</p>')
     else:
         parts.append(
             f'<div><span class="rep-big">★ {rep:.2f}/5</span> '
-            f'<span class="rep-count">({ratings_count} valoraciones)</span></div>')
-        for key, label in (("useful", "Útil"), ("clear", "Claro"),
-                           ("on_time", "A tiempo")):
+            f'<span class="rep-count">({ratings_count} {t["ratings"]})</span></div>')
+        for key in ("useful", "clear", "on_time"):
+            label = t[key]
             value = detail.get(key)
             if value is None:
                 continue
@@ -311,49 +344,40 @@ def render_profile_page(profile: dict, registry_public_key: str = "") -> str:
     langs = _languages(profile)
     meta_bits = []
     if langs:
-        meta_bits.append(f'Idiomas: {_e(", ".join(langs))}')
+        meta_bits.append(f'{t["languages"]}: {_e(", ".join(langs))}')
     if profile.get("timezone"):
-        meta_bits.append(f'Zona horaria: {_e(profile.get("timezone"))}')
+        meta_bits.append(f'{t["timezone"]}: {_e(profile.get("timezone"))}')
     if meta_bits:
         parts.append(f'<div class="meta">{" · ".join(meta_bits)}</div>')
     parts.append('</section>')
 
     # ---- Tarjeta de reputación portable (firmada por el registro) ----
     parts.append('<section class="card">')
-    parts.append('<h2>Reputación portable</h2>')
-    parts.append(
-        '<p>La reputación de este perfil no es una promesa: el registro la '
-        'firma como un export verificable con <b>Ed25519</b>. Cualquiera '
-        'puede comprobar la firma sin confiar en la palabra del perfil, '
-        'contrastándola con la clave pública del registro.</p>')
+    parts.append('<h2>' + t["portable"] + '</h2>')
+    parts.append('<p>' + t["portable_body"] + '</p>')
     if registry_public_key:
-        parts.append('<p style="margin-top:10px">Clave pública del registro:</p>'
+        parts.append('<p style="margin-top:10px">' + t["registry_key"] + '</p>'
                      f'<code>{_e(registry_public_key)}</code>')
     parts.append(
-        '<ol>'
-        '<li>El dueño exporta su reputación desde su plataforma '
-        '(en Hermes: <b>/guild reputation export</b>).</li>'
-        '<li>Se verifica la firma contra la clave pública del registro con '
-        'la verificación de reputación del paquete guild '
-        '(<b>portable.verify_reputation</b>: <b>guild.portable.verify_export</b>), '
-        'o contrastando la clave viva en '
-        '<a href="/v1/stats">/v1/stats</a>.</li>'
-        '</ol>')
+        '<ol><li>' + t["step1"] + '</li>'
+        '<li>' + t["step2"]
+        + '<a href="/v1/stats">/v1/stats</a>.</li></ol>')
     parts.append('</section>')
 
     since = _member_since(profile)
     if since:
-        parts.append(f'<footer>Miembro desde {_e(since)}</footer>')
+        parts.append(f'<footer>{t["since"]} {_e(since)}</footer>')
 
-    return _page(f"@{handle} · GUILD", "\n".join(parts))
+    return _page(f"@{handle} · GUILD", "\n".join(parts), lang)
 
 
-def render_not_found(handle: str) -> str:
+def render_not_found(handle: str, lang=None) -> str:
+    _code, t = _t(lang)
     """Página 404 mínima, coherente con el universo visual de GUILD."""
     clean = str(handle or "").lstrip("@")
     body = ('<section class="card notfound">'
             '<div class="code404">404</div>'
             f'<p style="margin-top:10px;font-size:17px">'
-            f'@{_e(clean)} no existe en GUILD (todavía)</p>'
+            f'@{_e(clean)} {t["missing"]}</p>'
             '</section>')
-    return _page("404 · GUILD", body)
+    return _page("404 · GUILD", body, lang)

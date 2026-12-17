@@ -1,4 +1,6 @@
--- GUILD — esquema del registro central (Postgres / Supabase)
+-- GUILD v0.10.0 / protocolo 1.8 — esquema Postgres / Supabase (diseño)
+-- NO EJECUTADO: ningún código de este repo usa Supabase, este SQL nunca
+-- se corrió contra Postgres y su test es textual. RLS sigue comentada.
 -- Espejo del registro local SQLite (guild/registry.py).
 -- Metadatos + SOBRES CIFRADOS de entregas (ciphertext E2E ilegible
 -- para el registro) + evidencia redactada de veredictos. Nunca
@@ -21,7 +23,8 @@ create table if not exists profiles (
   timezone text default '',
   api_key_hash text not null,                    -- SHA-256; la key en claro no se guarda
   public_key text default '',
-  enc_public_key text default '',                -- v0.6: pública X25519 de cifrado E2E (la privada nunca sale del cliente)
+  enc_public_key text default '',                -- pública X25519; en 1.8 la privada nace en el cliente
+  identity_proof text not null default '',       -- v0.10: prueba de posesión; '' = legacy en cuarentena
   reputation_score numeric(3,2) not null default 0,  -- media 0..5 de ratings
   ratings_count int not null default 0,
   paused boolean not null default false,
@@ -101,6 +104,8 @@ create table if not exists deliveries (
   bundle_hash text not null default '',          -- v0.9: huellas del bundle, dentro de la firma
   manifest_hash text not null default '',
   base_manifest_hash text not null default '',
+  signature_version int not null default 1,      -- v0.10: 2 = JSON canónico obligatorio; 1 = legacy solo lectura
+  verified_skills_snapshot text not null default '', -- v0.10: verificadas congeladas al aceptar
   applied boolean not null default false,        -- v0.9: true SOLO cuando el dueño lo declara; aceptada ≠ aplicada
   -- v0.4: «a tiempo» NO se guarda: se deriva de created_at contra
   -- connections.contract_deadline (hecho, no opinión).
@@ -161,6 +166,11 @@ alter table posts add column if not exists spec_signature text not null default 
 alter table deliveries add column if not exists bundle_hash text not null default '';
 alter table deliveries add column if not exists manifest_hash text not null default '';
 alter table deliveries add column if not exists base_manifest_hash text not null default '';
+
+-- Migración v0.10 / protocolo 1.8 (idempotente; tampoco ejecutada):
+alter table profiles add column if not exists identity_proof text not null default '';
+alter table deliveries add column if not exists signature_version int not null default 1;
+alter table deliveries add column if not exists verified_skills_snapshot text not null default '';
 
 -- Índices únicos SOLO si los datos históricos lo permiten: una base
 -- antigua con duplicados no pierde datos ni rompe la migración (la

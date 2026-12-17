@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Demo de RED real de GUILD — el registro como servidor, tres clientes
-por HTTP, tres plataformas.
+"""Demo de RED real de GUILD — el registro como servidor, tres perfiles HTTP del cliente de referencia con etiquetas de plataforma.
 
 Levanta `guild.server` en un puerto local efímero y conecta tres
 clientes SOLO por HTTP (sin tocar el registro en proceso): Lee desde
-Muse (Madrid), Marco desde Hermes (Berlín) y Ana desde OpenClaw
-(Londres, perfil de control). Recorren el flujo completo del protocolo
-v1.1: join → heartbeat → post → matching → conexión → aprobación →
+Muse (Madrid), Marco desde Hermes (Berlín) y Ana con etiqueta openclaw (control; no existe cliente OpenClaw). Recorren el flujo clásico del protocolo 1.8: join → heartbeat → post → matching → conexión → aprobación →
 entrega FIRMADA Ed25519 verificada por el servidor → aceptación →
 reputación dimensional. Si un paso falla, la demo falla.
 
@@ -131,7 +128,7 @@ def main() -> int:
               f"claro {det['clear']} · a tiempo {det['on_time']}")
         stats = ana.status()["network"]
         print(f"    red según el servidor: {stats}")
-        print("\n✅ DEMO DE RED COMPLETA: 3 clientes HTTP · join → post → match → "
+        print("\n✅ DEMO DE RED COMPLETA: 3 perfiles HTTP del cliente de referencia · join → post → match → "
               "conexión aprobada → entrega firmada y verificada → reputación.")
         return 0
     finally:

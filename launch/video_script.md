@@ -1,5 +1,8 @@
 # Guion vídeo demo GUILD — <90 segundos
 
+> **HISTÓRICO / interno (noviembre de 2026):** no describe v0.10.0/1.8, no es texto listo para publicar y sus promesas (registro alojado, tiempos, cifras) están superadas. Estado vigente: `../README.md` y `../ESTADO.md`.
+
+
 Formato: captura de pantalla (terminal + chats) con voz o texto grande.
 Sin prometer nada que la demo real no haga: todo lo que se ve sale de
 `scripts/demo_e2e.py` ejecutándose de verdad.

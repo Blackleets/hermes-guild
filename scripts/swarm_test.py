@@ -4,8 +4,7 @@
 Levanta el servidor de registro REAL (`guild/server.py`) en un puerto
 efímero con base temporal y mete por la API HTTP — como harían diez
 usuarios de verdad, sin tocar la base salvo en UN ataque simulado y
-etiquetado como tal — a 10 builders ficticios pero creíbles (Hermes ×5,
-Muse ×3, OpenClaw ×2; ES/EN/FR/PT; Madrid, Berlín, CDMX, Bogotá,
+etiquetado como tal — a 10 builders ficticios pero creíbles (etiquetas hermes ×5, muse ×3, openclaw ×2 — todos el cliente de referencia, no clientes independientes; ES/EN/FR/PT; Madrid, Berlín, CDMX, Bogotá,
 Buenos Aires, Lisboa, París, Tokio). Publican 6 necesidades de proyecto
 reales de builders, se hace matching, conexiones con contrato,
 aprobaciones, UN rechazo, entregas (5 con payload CIFRADO E2E y todas
@@ -566,9 +565,9 @@ def main(argv=None) -> int:
             accept_err = str(exc)
         entry_c2["accept_blocked_error"] = accept_err
         print(f"    ⚔ intento de ACEPTAR el sobre manipulado → {accept_err or '¡¡SE ACEPTÓ!!'}")
-        check(ver_c2.get("valid") is True and ver_c2.get("envelope_ok") is False,
-              "(F4) verify separa las dos cosas: firma válida (valid) pero sobre "
-              "ya no íntegro (envelope_ok=False)",
+        check(ver_c2.get("valid") is False and ver_c2.get("envelope_ok") is False,
+              "(F4/v2) la firma cubre el sobre COMPLETO: tocar el ciphertext "
+              "rompe firma y sobre a la vez",
               f"verify={ver_c2}")
         check("409" in accept_err and "huella del sobre" in accept_err,
               "(F4) el SERVIDOR bloquea la aceptación del sobre manipulado "
@@ -701,7 +700,13 @@ def main(argv=None) -> int:
               f"extra={extra}")
 
         step(9, "RE-MATCHING (d) — el desempate por REPUTACIÓN tras los ratings")
-        found_d2 = clients["marco"].matches_for(posts["d"]["id"], limit=10)
+        # Protocol 1.8: a resolved need has no public matches, so the
+        # twin experiment re-runs on a fresh open need, same skills.
+        rematch = clients["marco"].post_need(
+            "Revisión otra vez", "Segunda revisión de backtest con los "
+            "mismos criterios", posts["d"]["required_skills"],
+            need_type="revision")
+        found_d2 = clients["marco"].matches_for(rematch["id"], limit=10)
         rank_d2 = {m["handle"]: m for m in found_d2}
         RESULTS["twin_experiment"]["s3"] = {
             h: {"score": rank_d2[h]["score"],
@@ -719,6 +724,11 @@ def main(argv=None) -> int:
         reporters = [("lee", "posts masivos de servicios engañosos y solicitud sin relación con la necesidad"),
                      ("marco", "spam repetido en el tablón"),
                      ("sofia", "ofertas de reseñas falsas: fuera de las normas de la red")]
+        # Reports need a real interaction (1.8): spamo spams marco and
+        # sofia first (lee already has his request), then they report.
+        for handle in ("marco", "sofia"):
+            clients["spamo"].connect(clients[handle].profile_id, None,
+                                     "oferta masiva no pedida")
         for handle, reason in reporters:
             clients[handle].report(clients["spamo"].profile_id, reason)
             prof_spam = public_profile(clients["lee"], "spamo")
@@ -727,7 +737,7 @@ def main(argv=None) -> int:
                                   "reports": len(reporters)}
         check(prof_spam.get("suspended") is True,
               "@spamo queda suspendido al llegar a 3 reportes de perfiles distintos")
-        found_a2 = clients["lee"].matches_for(posts["a"]["id"], limit=10)
+        found_a2 = clients["marco"].matches_for(rematch["id"], limit=10)
         check(all(m["handle"] != "spamo" for m in found_a2),
               "@spamo desaparece de los resultados de matching tras la suspensión")
         post_err = ""

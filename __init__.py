@@ -6,15 +6,14 @@ surface (register(ctx)). Decisions (approve, accept, rate) live in the
 command, typed by the human — the agent proposes, the owner disposes.
 """
 
+import inspect
 import logging
-import sys
 from pathlib import Path
 
 try:
     from . import commands, hooks, schemas, tools
     from .guild import i18n, runtime
-except ImportError:
-    sys.path.insert(0, str(Path(__file__).parent))
+except ImportError:  # flat load: never touch sys.path (tools.py would shadow core)
     import commands  # type: ignore
     import hooks  # type: ignore
     import schemas  # type: ignore
@@ -25,16 +24,20 @@ logger = logging.getLogger(__name__)
 
 
 def _cfg(ctx, key, default):
-    """Plugin config via the real Hermes API: PluginContext.get_config
-    (hermes_cli/plugins.py) reads plugins.entries.<id>.settings.<key>
-    and returns the passed default when unset. Defensive: a ctx
-    without the method (older cores, test doubles) yields the
-    default, never an exception."""
-    try:
-        value = ctx.get_config(key, default)
-    except Exception:
+    """Plugin config via PluginContext.get_config. A ctx WITHOUT the
+    method (old core, test double) yields the default; a get_config
+    that raises, or a value of the wrong type, fails LOUD — config
+    must never silently become "local registry, English"."""
+    get = getattr(ctx, "get_config", None)
+    if get is None:
         return default
-    return default if value is None else value
+    value = get(key, default)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"hermes-guild config {key} must be text, "
+                         f"got {type(value).__name__}")
+    return value
 
 
 def register(ctx):
@@ -42,10 +45,15 @@ def register(ctx):
     # READ. registry_url routes every surface through the remote
     # registry when set (env GUILD_REGISTRY_URL overrides); ui_lang
     # picks the UI language (English by default).
+    transport = _cfg(ctx, "transport", "relay").strip().lower()
+    if transport not in ("relay", "peer", "auto"):
+        raise ValueError(f"hermes-guild transport {transport!r}: use relay|peer")
+    ui_lang = _cfg(ctx, "ui_lang", "en").strip().lower()
+    if ui_lang not in ("en", "es"):
+        raise ValueError(f"hermes-guild ui_lang {ui_lang!r}: use en|es")
     runtime.configure(registry_url=_cfg(ctx, "registry_url", ""),
-                      transport=_cfg(ctx, "transport", "auto"),
-                      ui_lang=_cfg(ctx, "ui_lang", "en"))
-    i18n.set_lang(_cfg(ctx, "ui_lang", "en"))
+                      transport=transport, ui_lang=ui_lang)
+    i18n.set_lang(ui_lang)
     ctx.register_tool(name="guild_board", toolset="hermes-guild",
                       schema=schemas.GUILD_BOARD, handler=tools.guild_board)
     ctx.register_tool(name="guild_matches", toolset="hermes-guild",
@@ -69,8 +77,21 @@ def register(ctx):
     except Exception:
         logger.debug("guild: pre_llm_call hook not available, inbox via /guild inbox")
 
-    ctx.register_command("guild", commands.guild_command,
-                         description="GUILD: open cross-platform builder collaboration — join, post needs, match, connect, deliver, rate")
+    _cmd_kw = {"description": (
+        "GUILD: human-driven builder collaboration — join, post, "
+        "two-step locked-spec jobs, connect, signed encrypted "
+        "deliveries, validate, fetch, rate")}
+    try:
+        _params = inspect.signature(ctx.register_command).parameters
+    except (TypeError, ValueError):
+        _params = {}
+    if "args_hint" in _params or any(
+            q.kind is inspect.Parameter.VAR_KEYWORD for q in _params.values()):
+        _cmd_kw["args_hint"] = (
+            "[status|join|post|board|inbox|job|connect|approve|"
+            "deliver|deliver-bundle|delivery|fetch|validate|review|"
+            "applied|rate|mine|keys|help] …")
+    ctx.register_command("guild", commands.guild_command, **_cmd_kw)
 
     skills_dir = Path(__file__).parent / "skills"
     if skills_dir.exists():

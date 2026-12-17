@@ -130,11 +130,16 @@ def test_antispam_posts_and_connections_under_threads(tmp_path):
         ok, err = _race(lambda i: owner.post_need(
             "P", f"Tarea {i}", ["python"], need_type="capacidad"), range(7))
         assert len(ok) == 5 and len(err) == 2      # no 7 sobre 5
-        ok, err = _race(lambda i: helper.connect(owner.profile_id,
+        # v0.10: one pending per pair, so the daily cap is raced
+        # against distinct targets.
+        targets = [_join(reg, f"t{i}") for i in range(6)]
+        ok, err = _race(lambda i: helper.connect(targets[i].profile_id,
                                                  message=f"m{i}"), range(6))
         assert len(ok) == 3 and len(err) == 3
         conn = ok[0]
-        ok, err = _race(lambda a: owner.approve_connection(conn["id"],
+        decider = next(t for t in targets
+                       if t.profile_id == conn["target_id"])
+        ok, err = _race(lambda a: decider.approve_connection(conn["id"],
                                                             approve=a),
                         [True, False, True, False])
         assert len(ok) == 1 and len(err) == 3
@@ -180,12 +185,14 @@ def test_undecryptable_signed_envelope_gets_returned_verdict(reg):
     h, conn = people[0]
     ciphertext = bytes(range(64))
     ref = "e2e:" + hashlib.sha256(ciphertext).hexdigest()
+    sobre = {"ciphertext": ciphertext.hex(), "nonce": "11" * 16,
+             "ephemeral_public_key": "22" * 32, "mac": "33" * 32}
     firmado = h.sign_delivery(conn["id"], "Basura", "", ref,
-                              bundle_hash="a" * 64, manifest_hash="b" * 64)
+                              bundle_hash="a" * 64, manifest_hash="b" * 64,
+                              enc=sobre)
     d = reg.create_delivery(
         conn["id"], h.profile_id, "Basura", payload_ref=ref, **firmado,
-        enc={"ciphertext": ciphertext.hex(), "nonce": "11" * 16,
-             "ephemeral_public_key": "22" * 32, "mac": "33" * 32},
+        enc=sobre,
         bundle_hash="a" * 64, manifest_hash="b" * 64)
     clave = owner.enc_private_key
     owner.enc_private_key = None        # sin MI clave no se inventa veredicto
@@ -345,7 +352,7 @@ def test_http_surrogate_duplicate_keys_get_length_and_timeout(http, tmp_path):
                 b"GET /v1/events/list?after=abc HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"):
         code, _t = _raw(port, req)
         assert 400 <= code < 500
-    assert _join(None, "vivo", base_url=base).stats()["protocol_version"] == "1.7"
+    assert _join(None, "vivo", base_url=base).stats()["protocol_version"] == "1.8"
     # Timeout: cuerpo a medio enviar no retiene el hilo ni da un 500.
     viejo = server_mod._Handler.timeout
     server_mod._Handler.timeout = 0.3

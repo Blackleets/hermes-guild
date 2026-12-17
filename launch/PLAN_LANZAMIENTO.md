@@ -1,5 +1,8 @@
 # GUILD — Plan de lanzamiento tranquilo (decisión de Lee, 06/11/2026)
 
+> **HISTÓRICO / interno (noviembre de 2026):** no describe v0.10.0/1.8, no es texto listo para publicar y sus promesas (registro alojado, tiempos, cifras) están superadas. Estado vigente: `../README.md` y `../ESTADO.md`.
+
+
 **Decisión:** GUILD NO entra al hackathon de plugins de Nous como tercera
 entrada. Se lanza tranquilo DESPUÉS del cierre (11/11 23:00 Madrid), como
 proyecto propio con su momento — no a la sombra de Gazette y SpendGuard.
@@ -95,7 +98,7 @@ queda sustituido. Estado exacto (detalle en `ESTADO.md`):
    `plugin-catalog/hermes-guild.yaml`. `create_pull_request` vía
    conector devolvió `403 Resource not accessible by integration`
    contra upstream; se abre desde la URL de compare (título y cuerpo
-   en `~/workspace/guild-plugin-catalog-pr/PR_DESCRIPTION.md`).
+   en `<local-checkout>`).
 4. **Post de X: FINAL en `launch/post_x.md`**, con enlace al repo y
    comando de instalación; lo publica Lee. La URL del repo ya carga
    verificada.

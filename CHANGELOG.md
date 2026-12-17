@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.10.0 — 2026-12-17 (protocol 1.8, in this repository)
+
+Catalogue still v0.8.1 (`c181de6`) until a SHA-bump PR is merged.
+Python >= 3.11; `requires_hermes: ">=0.23.0"` (the release actually
+exercised — 0.21.5 was never tested with these APIs). **312 tests
+passed** (248 + 33 security + 14 Hermes entrypoints + 17 independent
+final-check regressions: TOFU expected id/handle, canonical-evidence
+bound, key uniqueness, total timeouts, hostile-registry tools,
+English server/page, legacy/scale matching, pin merges); Hermes v0.23.0
+validate `ok: true` / scan `safe` (one dev-script private-import
+warning). The shipped Hermes QA scripts seed the registry through
+the official plugin config and pass on this tree: real loader
+13/13 and clean install 9/9 (125.1 s total). See
+`docs/v010-qa-20261217.md`.
+
+- **Client-generated keys + proof of possession.** Pre-1.8 registries
+  refused before join. Legacy registry-generated identities are
+  quarantined until rotated; their old content was not E2E against
+  that registry, and history is not re-signed.
+- **Mandatory v2 signatures** (canonical JSON, whole envelope) for
+  classic and bundle deliveries; unsigned/v1 returnable, never
+  accepted. Proof-verified, TOFU-pinned encryption recipients; API
+  key rotation/revocation; origin-bound state.
+- **Hermes two-step flow:** job and bundle preview/confirm hashes,
+  explicit files only, no material/snapshot to the helper, delivery
+  view and safe fetch into a fresh 0700 directory. API stuck-draft
+  booleans remain caller-asserted. `syntax` proves parsing only;
+  `code_needs_sandbox` blocked in the command; accepted ≠ applied.
+- **Review rules:** dead config removed (operator limits), relay by
+  default / peer subprocess opt-in, per-profile data dir with core
+  errors propagating, no `sys.path` shadowing, bounded hooks/tools/
+  responses, untrusted labels, atomic 0600 secrets, API key never
+  printed, full rule-13 disclosure in the README.
+- Docs/CI/deploy/Supabase made truthful: exact `registry_url` install,
+  local island, demo labels (reference client, not independent
+  clients), Supabase never executed, CI 3.11/3.12 + offline demos,
+  historical launch/docs banners, personal paths removed.
+- Still missing: public registry, real users, payments, sandbox,
+  shared snapshot, marketplace UI, OpenClaw client, external audit.
+
 ## v0.9.0 — 2026-12-17 (marketplace pilot in this repository)
 
 The marketplace pilot, protocol **v1.7**, built on the published
@@ -11,7 +51,7 @@ validate`: **passed**. No public registry, no real users, no
 payments, no sandbox, no shared snapshot, no marketplace UI and no
 OpenClaw client. The Hermes catalogue/install remains v0.8.1 pinned
 to `c181de6` until a new catalogue PR is merged; a clone/server from
-this repository is v0.9.0/v1.7. Hermes commands for the new flow are
+this repository was then v0.9.0/v1.7. Hermes commands for the new flow are
 only `/guild validate` and `/guild applied`; the rest is Python/API.
 
 - **Locked PUBLIC job spec** (`spec_visibility: "public"`, readable without authentication; never secrets in a spec, credential-looking literals refused basically) — canonical JSON, SHA-256, owner Ed25519

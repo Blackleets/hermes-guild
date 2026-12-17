@@ -44,6 +44,7 @@ from guild.client import GuildClient
 from guild.portable import verify_export
 from guild.registry import GuildError, Registry
 from guild.server import make_server
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 SECRETO = "CONTENIDO-E2E-SECRETO-7f3a :: la receta manuscrita del truss"
 
@@ -233,7 +234,7 @@ def test_clave_del_registro_vive_fuera_de_la_base(tmp_path):
     db = tmp_path / "r.db"
     reg = Registry(db)
     kp = reg.registry_keypair()
-    prof = reg.create_profile("lee", "Lee", platform="Muse")
+    prof = make_profile(reg, "lee", "Lee", platform="Muse")
     reg.export_reputation(prof["id"])  # operar firmando de verdad
     reg.close()
     fichero = Path(str(db) + ".registry-key")
@@ -261,7 +262,7 @@ def test_migracion_desde_base_antigua_conserva_la_clave(tmp_path):
         "INSERT INTO registry_meta(key,value) VALUES('signing_keypair',?)",
         (json.dumps(kp_vieja),))
     reg.db.commit()
-    prof = reg.create_profile("lee", "Lee", platform="Muse")
+    prof = make_profile(reg, "lee", "Lee", platform="Muse")
     # El primer uso que necesita la clave dispara la migración.
     export = reg.export_reputation(prof["id"])
     assert reg.registry_keypair()["public_key"] == kp_vieja["public_key"]
@@ -296,7 +297,7 @@ def test_fichero_explicito_exige_0600(tmp_path, monkeypatch):
 
 def test_rotacion_de_la_clave_del_registro(tmp_path):
     reg = Registry(tmp_path / "rot.db")
-    prof = reg.create_profile("lee", "Lee", platform="Muse")
+    prof = make_profile(reg, "lee", "Lee", platform="Muse")
     antes = reg.export_reputation(prof["id"])
     pub_vieja = antes["registry_public_key"]
     res = reg.rotate_registry_key()
@@ -324,7 +325,7 @@ def _setup_comandos(tmp_path, monkeypatch):
         'join @lee "Lee Renteria" muse skills=python idiomas=es')
     from guild.paths import db_path
     reg = Registry(db_path())
-    marco = reg.create_profile("marco", "Marco", platform="hermes",
+    marco = make_profile(reg, "marco", "Marco", platform="hermes",
                                skills_offered=["baseten"], languages=["es"])
     lee_id = reg.get_profile_by_handle("lee")["id"]
     conn = reg.request_connection(marco["id"], lee_id, message="colaboro")
@@ -359,17 +360,18 @@ def test_deliver_del_comando_firma_de_verdad(tmp_path, monkeypatch):
 def test_deliver_sin_clave_local_avisa_no_calla(tmp_path, monkeypatch):
     commands, _salida, cid = _setup_comandos(tmp_path, monkeypatch)
     from guild.paths import keys_path
-    # El usuario borra su clave: el comando SIGUE funcionando…
+    # El usuario borra su clave: protocolo 1.8, la firma es obligatoria.
     out_forget = commands.guild_command("keys forget")
     assert "Local key deleted" in out_forget
     assert not keys_path().exists()
     out = commands.guild_command(f'deliver {cid} "Truss" "resumen"')
-    # …pero avisando en voz alta de que va SIN firmar. Nunca en silencio.
-    assert "UNSIGNED" in out
+    # RECHAZADO en voz alta, no entregado sin firmar (v0.10: más
+    # fuerte que el aviso v0.6; una entrega sin firma ya no existe).
+    assert "UNSIGNED" in out and "REFUSED" in out
     from guild.paths import db_path
     reg = Registry(db_path())
     entregas = reg.list_deliveries(cid)
-    assert len(entregas) == 1 and not entregas[0]["signature"]
+    assert entregas == []
     reg.close()
     # Y /guild keys lo cuenta tal cual.
     assert "No local private key saved" in commands.guild_command("keys")

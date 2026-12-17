@@ -188,18 +188,21 @@ def find_matches(registry, post_id: str, limit: int = 3,
     """Top-N candidatos para un post: excluye al autor, pausados,
     suspendidos y bloqueados en cualquier dirección."""
     post = registry.get_post(post_id)
-    if not post:
-        return []
+    if not post or post.get("status") != "open":
+        return []  # a closed/resolved need has no public matches
+    limit = max(1, min(int(limit or 3), 50))
     seeker = registry.get_profile(post["author_id"])
-    if not seeker or seeker.get("suspended"):
-        return []
+    if (not seeker or seeker.get("suspended")
+            or seeker.get("identity_status") != "client_generated"):
+        return []   # a quarantined legacy seeker gets no matches either
+    blocked = registry.blocked_ids(post["author_id"])
     scored = []
-    for cand in registry.list_profiles(include_paused=False):
-        if cand["id"] == post["author_id"]:
+    # Every active profile, not the oldest 500; legacy_unverified
+    # candidates are out (their connections would only fail later).
+    for cand in registry.candidate_profiles(post["author_id"]):
+        if cand["id"] in blocked:
             continue
-        if cand.get("suspended"):
-            continue
-        if registry.is_blocked_either_way(post["author_id"], cand["id"]):
+        if cand.get("identity_status") != "client_generated":
             continue
         scored.append(score_candidate(post, seeker, cand, lang=lang))
     # Desempate por presencia (v0.4): misma puntuación → primero quien

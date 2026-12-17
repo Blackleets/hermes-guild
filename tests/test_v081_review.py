@@ -31,6 +31,7 @@ from guild import i18n, runtime
 from guild.client import GuildClient
 from guild.paths import state_path
 from guild.registry import GuildError, Registry
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -134,13 +135,15 @@ def test_registry_url_persists_for_processes_without_register(
     runtime.configure(registry_url="https://registry.example")
     # A process that never runs register(): the in-memory config is at
     # its defaults, only the persisted data-dir config can answer.
-    saved = dict(runtime._config)
+    saved, configured = dict(runtime._config), set(runtime._configured)
     runtime._config.update({"registry_url": "", "transport": "",
                             "ui_lang": ""})
+    runtime._configured.clear()   # register() never ran in this process
     try:
         assert runtime.registry_url() == "https://registry.example"
     finally:
         runtime._config.update(saved)
+        runtime._configured.update(configured)
 
 
 # ------------------------------------------- recommended: error strings i18n
@@ -148,7 +151,7 @@ def test_registry_url_persists_for_processes_without_register(
 def test_registry_errors_default_to_english(tmp_path):
     reg = Registry(tmp_path / "g.db")
     with pytest.raises(GuildError) as ei:
-        reg.create_profile("", "Nobody")
+        make_profile(reg, "", "Nobody")
     assert "empty handle" in str(ei.value)
 
 
@@ -156,5 +159,5 @@ def test_registry_errors_spanish_opt_in(tmp_path, monkeypatch):
     monkeypatch.setenv("GUILD_LANG", "es")
     reg = Registry(tmp_path / "g.db")
     with pytest.raises(GuildError) as ei:
-        reg.create_profile("", "Nobody")
+        make_profile(reg, "", "Nobody")
     assert "handle vacío" in str(ei.value)

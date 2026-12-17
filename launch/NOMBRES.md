@@ -1,5 +1,8 @@
 # NOMBRES — Lista corta comprobada para la red hoy llamada GUILD
 
+> **HISTÓRICO / interno (noviembre de 2026):** no describe v0.10.0/1.8, no es texto listo para publicar y sus promesas (registro alojado, tiempos, cifras) están superadas. Estado vigente: `../README.md` y `../ESTADO.md`.
+
+
 **Fecha de las comprobaciones: 2026-11-06.** Documento de decisión para
 Lee (Fase 0): lista corta con disponibilidad **comprobada**, no una
 decisión. GUILD sigue siendo el nombre vigente; nada se ha renombrado.
@@ -264,7 +267,7 @@ el «clic» del matching. Pronunciación: KIN-dred, asumible en español.
 ## Coste de cambiar de nombre (si Lee renombra)
 
 **Método declarado:** `grep -ril "guild"` (insensible a mayúsculas)
-sobre `~/workspace/guild-plugin/`, excluyendo `.venv`, `__pycache__`
+sobre `<local-checkout>`, excluyendo `.venv`, `__pycache__`
 y `.git`. Resultado el 2026-11-06:
 
 - **59 archivos** contienen «guild»: **57 de fuente** + 2 generados

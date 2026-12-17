@@ -1,7 +1,7 @@
 # GUILD — Registro, alternativa SIN Docker (systemd + Python de sistema)
 # NO es el artefacto recomendado (el recomendado es el Dockerfile).
 # Existe por si el VPS del Día L no puede/quiere llevar Docker: el servidor
-# es stdlib pura, así que basta python3 >= 3.10 del sistema.
+# es stdlib pura, así que basta python3 >= 3.11 del sistema.
 #
 # Instalación (ver RUNBOOK.md, "Alternativa systemd"):
 #   sudo useradd --system --home-dir /opt/guild guild

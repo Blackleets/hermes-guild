@@ -1,5 +1,8 @@
 # GUILD — estrategia de arranque en frío
 
+> **HISTÓRICO / interno (noviembre de 2026):** no describe v0.10.0/1.8, no es texto listo para publicar y sus promesas (registro alojado, tiempos, cifras) están superadas. Estado vigente: `../README.md` y `../ESTADO.md`.
+
+
 El problema clásico: sin usuarios no hay matches, y sin matches no
 vienen usuarios. GUILD no lo resuelve con marketing: lo resuelve con
 **densidad en una comunidad pequeña y real**.

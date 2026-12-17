@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INSTALACIÓN LIMPIA DESDE CERO — GUILD v0.7.0 «Sobre» (mejora 5).
+"""INSTALACIÓN LIMPIA DESDE CERO — nació en v0.7.0; reejecutable en la versión del árbol.
 
 Cierra el límite declarado en ESTADO («una instalación limpia
 desde cero de la release con su propio instalador»): nada de
@@ -11,7 +11,7 @@ release oficial de Hermes, de principio a fin, con tiempos:
      CLON FRESCO de él.
   2. Se instala con `hermes plugins install file://<clon>
      --enable --yes-deps` — el CLI de la release oficial
-     (v0.23.0, ~/workspace/hermes-release-check, que se verifica
+     (GUILD_HERMES_CHECKOUT, que se verifica
      LIMPIO antes y después y no se modifica), con un HERMES_HOME
      virgen. El instalador corre su escaneo de seguridad con la
      configuración por defecto: si bloquea, eso es el resultado.
@@ -20,8 +20,7 @@ release oficial de Hermes, de principio a fin, con tiempos:
      + Lee por HTTP + fases load/act1/act2 del runner — join,
      post, match, connect, deliver, y cierre por el cliente.
 
-El concepto promete «entrar en 5 minutos»: el script imprime el
-tiempo de cada paso y el total, sin redondear.
+El script imprime tiempos reales, sin promesa de minutos.
 
 Uso: .venv/bin/python scripts/demo_clean_install.py [--keep]
 Sale con código 0 solo si TODAS las comprobaciones pasan.
@@ -47,8 +46,10 @@ from guild.client import GuildClient          # noqa: E402
 from guild.server import make_server          # noqa: E402
 
 HOME = Path.home()
-CHECKOUT = Path(os.environ.get(
-    "GUILD_HERMES_CHECKOUT", str(HOME / "workspace/hermes-release-check")))
+CHECKOUT = Path(os.environ.get("GUILD_HERMES_CHECKOUT", ""))
+if not os.environ.get("GUILD_HERMES_CHECKOUT"):
+    raise SystemExit("set GUILD_HERMES_CHECKOUT to a Hermes checkout "
+                     "(and GUILD_HERMES_PYTHON if it has no .venv)")
 RUNNER = ROOT / "scripts" / "hermes_side_runner.py"
 EXCLUIR = {".venv", ".git", ".pytest_cache", "__pycache__"}
 
@@ -71,11 +72,9 @@ def crono(nombre: str, t0: float) -> float:
 def find_hermes_python(checkout: Path) -> Path | None:
     override = os.environ.get("GUILD_HERMES_PYTHON")
     candidates = [override] if override else []
-    base = HOME / "workspace/la-asistenta/hermes-home/installs"
-    candidates += sorted(glob.glob(
-        str(base / "*" / "environments" / "*" / "venv" / "bin" / "python")))
-    candidates += sorted(glob.glob(
-        str(base / "*" / "test-environment" / "*" / "venv" / "bin" / "python")))
+    # No personal paths: GUILD_HERMES_PYTHON, else the checkout venv.
+    candidates += [str(checkout / ".venv/bin/python"),
+                   str(checkout / "venv/bin/python")]
     for cand in candidates:
         if not cand:
             continue
@@ -178,6 +177,11 @@ def main() -> int:
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
+    runner_home = workdir / "runner-hermes-home"
+    runner_home.mkdir(parents=True, exist_ok=True)
+    (runner_home / "config.yaml").write_text(
+        "plugins:\n  entries:\n    hermes-guild:\n      settings:\n"
+        f"        registry_url: \"{base}\"\n", encoding="utf-8")
     try:
         lee = GuildClient(base_url=base)
         lee.join("lee", "Lee", "Muse",
@@ -192,7 +196,8 @@ def main() -> int:
         def run_phase(phase: str, extra: list[str]) -> dict:
             e = dict(os.environ)
             e["HERMES_HOME"] = str(workdir / "runner-hermes-home")
-            e["GUILD_DATA_DIR"] = str(data_dir)
+            e["GUILD_DATA_DIR"] = str(data_dir)  # server DB only; Hermes ignores it
+            e.pop("GUILD_REGISTRY_URL", None)  # config.yaml carries it
             e["PYTHONIOENCODING"] = "utf-8"
             p = subprocess.run(
                 [str(hermes_py), str(RUNNER), "--checkout", str(CHECKOUT),
@@ -214,7 +219,7 @@ def main() -> int:
               f"error={r_load.get('load_error')}")
         check("registra 4 tools, hook y comando /guild",
               len(r_load.get("tools", [])) == 4
-              and r_load.get("hooks") == ["on_session_start"]
+              and sorted(r_load.get("hooks", [])) == ["on_session_start", "pre_llm_call"]
               and r_load.get("commands") == ["guild"])
         r1 = run_phase("act1", ["--post-id", post["id"]])
         check("join + match + connect desde el plugin instalado",
@@ -245,7 +250,7 @@ def main() -> int:
     for nombre, dt in TIEMPOS:
         print(f"  {nombre}: {dt:.1f} s")
     print(f"  TOTAL (clon + instalación + humo): {total:.1f} s "
-          f"({total / 60:.2f} min) — la promesa es «entrar en 5 minutos»")
+          f"({total / 60:.2f} min)")
     print("-" * 72)
     failed = [c for c in CHECKS if not c[1]]
     print(f"COMPROBACIONES: {len(CHECKS) - len(failed)}/{len(CHECKS)} en verde")

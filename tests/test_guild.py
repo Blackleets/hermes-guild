@@ -18,6 +18,7 @@ from guild import matching  # noqa: E402
 from guild.client import GuildClient  # noqa: E402
 from guild.registry import GuildError, Registry  # noqa: E402
 from guild.taxonomy import TAXONOMY, category_of, normalize  # noqa: E402
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture()
@@ -28,7 +29,7 @@ def reg(tmp_path):
 
 
 def mk(reg, handle, skills, langs=("es",), platform="hermes"):
-    return reg.create_profile(handle, handle.title(), platform=platform,
+    return make_profile(reg, handle, handle.title(), platform=platform,
                               skills_offered=skills, languages=list(langs),
                               timezone="Europe/Madrid")
 
@@ -38,7 +39,7 @@ def _legit_rating(reg, rater_id, ratee_id, useful, clear, on_time):
     entrega del valorado decidida por quien valora, y entonces rating."""
     conn = reg.request_connection(ratee_id, rater_id)
     reg.decide_connection(conn["id"], approve=True, actor_id=rater_id)
-    d = reg.create_delivery(conn["id"], ratee_id, "Trabajo previo", "ok")
+    d = signed_delivery(reg, conn["id"], ratee_id, "Trabajo previo", "ok")
     reg.decide_delivery(d["id"], accept=True, actor_id=rater_id)
     return reg.add_rating(rater_id, ratee_id, useful, clear, on_time,
                           connection_id=conn["id"])
@@ -119,7 +120,7 @@ def test_no_channel_without_approval(reg):
     assert conn["status"] == "pending"
     assert reg.can_open_channel(conn["id"]) is False
     with pytest.raises(GuildError):
-        reg.create_delivery(conn["id"], marco["id"], "Parche", "resumen")
+        signed_delivery(reg, conn["id"], marco["id"], "Parche", "resumen")
     reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
     assert reg.can_open_channel(conn["id"]) is True
 
@@ -143,7 +144,7 @@ def _approved_pair(reg):
 
 def test_delivery_not_applied_until_owner_accepts(reg):
     lee, marco, conn = _approved_pair(reg)
-    d = reg.create_delivery(conn["id"], marco["id"], "Truss Baseten corregido", "resumen")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Truss Baseten corregido", "resumen")
     assert d["status"] == "proposed" and d["applied"] is False
     d2 = reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     assert d2["status"] == "accepted" and d2["applied"] is False  # v0.9: aceptada ≠ aplicada
@@ -151,7 +152,7 @@ def test_delivery_not_applied_until_owner_accepts(reg):
 
 def test_delivery_returned_is_not_applied(reg):
     lee, marco, conn = _approved_pair(reg)
-    d = reg.create_delivery(conn["id"], marco["id"], "Borrador", "resumen")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Borrador", "resumen")
     d2 = reg.decide_delivery(d["id"], accept=False, owner_notes="falta el healthcheck", actor_id=lee["id"])
     assert d2["status"] == "returned" and d2["applied"] is False
     assert d2["owner_notes"] == "falta el healthcheck"
@@ -162,7 +163,7 @@ def test_reputation_updates_after_rating(reg):
     lee, marco, conn = _approved_pair(reg)
     before = reg.get_profile(marco["id"])
     assert before["reputation_score"] == 0
-    d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "ok")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Trabajo", "ok")
     reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     after = reg.add_rating(lee["id"], marco["id"], 5, 5, 5, connection_id=conn["id"])
     assert after["reputation_score"] == 5.0 and after["ratings_count"] == 1
@@ -282,8 +283,9 @@ def test_signed_delivery_verifies_and_tamper_fails(reg):
     # v0.6.1 (F4): verify_delivery añade `envelope_ok` (None aquí: la
     # entrega no va cifrada). La aserción exacta se actualiza por la
     # extensión declarada del contrato, no por un cambio de la firma.
-    assert reg.verify_delivery(d["id"]) == {"exists": True, "signed": True,
-                                            "valid": True, "envelope_ok": None}
+    assert reg.verify_delivery(d["id"]) == {
+        "exists": True, "signed": True, "valid": True,
+        "envelope_ok": None, "signature_version": 2, "acceptable": True}
     # Manipulación posterior en la base: la huella ya no coincide.
     reg.db.execute("UPDATE deliveries SET summary='resumen MANIPULADO' WHERE id=?", (d["id"],))
     reg.db.commit()
@@ -305,7 +307,7 @@ def test_delivery_signed_by_impostor_rejected(reg):
 # ==================================================== v0.2: reputación dimensional
 def test_reputation_detail_breakdown(reg):
     lee, marco, conn = _approved_pair(reg)
-    d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "ok")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Trabajo", "ok")
     reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
     reg.add_rating(lee["id"], marco["id"], 5, 3, 4, connection_id=conn["id"])
     prof = _legit_rating(reg, lee["id"], marco["id"], 4, 4, 2)
@@ -332,10 +334,10 @@ def test_matching_resolves_aliases(reg):
 def test_matching_timezone_bonus(reg):
     lee = mk(reg, "lee", [])
     cerca = mk(reg, "cerca", ["baseten"])  # Europe/Madrid, igual que Lee
-    lejos = reg.create_profile("lejos", "Lejos", platform="hermes",
+    lejos = make_profile(reg, "lejos", "Lejos", platform="hermes",
                                skills_offered=["baseten"], languages=["es"],
                                timezone="America/New_York")
-    londres = reg.create_profile("londres", "Londres", platform="hermes",
+    londres = make_profile(reg, "londres", "Londres", platform="hermes",
                                  skills_offered=["baseten"], languages=["es"],
                                  timezone="Europe/London")
     post = reg.create_post(lee["id"], "X", "Ayuda Baseten", ["baseten"])
@@ -349,7 +351,7 @@ def test_matching_timezone_bonus(reg):
 
 def test_matching_reciprocity_bonus(reg):
     lee = mk(reg, "lee", ["twilio-voz"], platform="muse")  # Lee OFRECE voz
-    marco = reg.create_profile("marco", "Marco", platform="hermes",
+    marco = make_profile(reg, "marco", "Marco", platform="hermes",
                                skills_offered=["baseten"], skills_wanted=["twilio-voz"],
                                languages=["es"], timezone="Europe/Madrid")
     post = reg.create_post(lee["id"], "La Asistenta", "Desplegar en Baseten", ["baseten"])
@@ -363,7 +365,7 @@ def test_matching_reciprocity_bonus(reg):
 def test_limit_open_posts(tmp_path):
     reg2 = Registry(tmp_path / "lim.db", limits={"max_open_posts": 2})
     try:
-        lee = reg2.create_profile("lee", "Lee", skills_offered=[])
+        lee = make_profile(reg2, "lee", "Lee", skills_offered=[])
         reg2.create_post(lee["id"], "A", "tarea uno", [])
         reg2.create_post(lee["id"], "B", "tarea dos", [])
         with pytest.raises(GuildError):
@@ -377,9 +379,9 @@ def test_limit_open_posts(tmp_path):
 def test_limit_connection_requests_per_day(tmp_path):
     reg2 = Registry(tmp_path / "lim2.db", limits={"max_connection_requests_day": 2})
     try:
-        a = reg2.create_profile("a", "A")
-        b = reg2.create_profile("b", "B")
-        c = reg2.create_profile("c", "C")
+        a = make_profile(reg2, "a", "A")
+        b = make_profile(reg2, "b", "B")
+        c = make_profile(reg2, "c", "C")
         reg2.request_connection(a["id"], b["id"])
         reg2.request_connection(a["id"], c["id"])
         with pytest.raises(GuildError):
@@ -393,9 +395,11 @@ def test_reports_from_distinct_profiles_suspend(reg):
     lee = mk(reg, "lee", [])
     for i in range(2):
         r = mk(reg, f"rep{i}", [])
+        reg.request_connection(malo["id"], r["id"])  # v0.10: standing
         reg.report(r["id"], malo["id"], reason="spam")
     assert reg.get_profile(malo["id"])["suspended"] is False  # aún bajo el umbral (3)
     r3 = mk(reg, "rep2", [])
+    reg.request_connection(malo["id"], r3["id"])
     reg.report(r3["id"], malo["id"], reason="spam")
     assert reg.get_profile(malo["id"])["suspended"] is True
     # Suspendido = fuera del matching y sin poder publicar.
@@ -809,7 +813,7 @@ def test_inbox_pending_connection_only_for_target(reg):
 
 def test_inbox_pending_delivery_for_owner(reg):
     lee, marco, conn = _approved_pair(reg)
-    d = reg.create_delivery(conn["id"], marco["id"], "Truss", "resumen")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Truss", "resumen")
     box = reg.inbox(lee["id"])
     assert box["counts"]["deliveries"] == 1
     assert box["deliveries_pending"][0]["id"] == d["id"]
@@ -873,7 +877,7 @@ def test_inbox_tool_and_hook_summary(tmp_path, monkeypatch):
     reg2 = Registry(_dbp())
     try:
         lee_id = reg2.get_profile_by_handle("lee")["id"]
-        marco = reg2.create_profile("marco", "Marco", platform="hermes",
+        marco = make_profile(reg2, "marco", "Marco", platform="hermes",
                                     skills_offered=["baseten"], languages=["es"])
         reg2.request_connection(marco["id"], lee_id, message="puedo")
     finally:
@@ -936,7 +940,7 @@ def test_delivery_on_time_fact_from_contract(reg):
         contract={"deliverable": "Truss", "done_criteria": "healthcheck ok",
                   "deadline": _future()})
     reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
-    d = reg.create_delivery(conn["id"], marco["id"], "Truss", "ok")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Truss", "ok")
     assert d["on_time"] is True
     assert reg.get_delivery(d["id"])["on_time"] is True
     # Con fecha pasada: la misma entrega llega tarde. Hecho, no opinión.
@@ -945,7 +949,7 @@ def test_delivery_on_time_fact_from_contract(reg):
         contract={"deliverable": "Otro", "done_criteria": "ok",
                   "deadline": _past()})
     reg.decide_connection(conn2["id"], approve=True, actor_id=lee["id"])
-    d2 = reg.create_delivery(conn2["id"], marco["id"], "Otro", "tarde")
+    d2 = signed_delivery(reg, conn2["id"], marco["id"], "Otro", "tarde")
     assert d2["on_time"] is False
     facts = reg.connection_facts(conn2["id"])
     assert facts["deliveries"][0]["on_time"] is False
@@ -954,7 +958,7 @@ def test_delivery_on_time_fact_from_contract(reg):
 def test_no_contract_flow_unchanged_from_v03(reg):
     lee, marco, conn = _approved_pair(reg)   # sin contrato, como siempre
     assert conn["contract"] is None and conn["contract_status"] is None
-    d = reg.create_delivery(conn["id"], marco["id"], "Trabajo", "resumen")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Trabajo", "resumen")
     assert d["on_time"] is None              # sin fecha no se afirma nada
     reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
 
@@ -986,7 +990,7 @@ def test_commands_connect_with_contract_and_inbox(tmp_path, monkeypatch):
     from guild.paths import db_path as _dbp
     reg2 = Registry(_dbp())
     try:
-        marco = reg2.create_profile("marco", "Marco", platform="hermes",
+        marco = make_profile(reg2, "marco", "Marco", platform="hermes",
                                     skills_offered=["baseten"], languages=["es"])
         marco_id = marco["id"]
     finally:

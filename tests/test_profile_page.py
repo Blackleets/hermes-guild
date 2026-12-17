@@ -19,6 +19,7 @@ import pytest  # noqa: E402
 
 from guild.profile_page import render_not_found, render_profile_page  # noqa: E402
 from guild.registry import Registry  # noqa: E402
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture()
@@ -31,11 +32,11 @@ def reg(tmp_path):
 @pytest.fixture()
 def escenario(reg):
     """Lee × Marco completos: entrega aceptada + valoración (5, 5, 4)."""
-    lee = reg.create_profile(
+    lee = make_profile(reg,
         "lee", "Lee Renteria", platform="muse",
         skills_offered=["python", "twilio-voz"], languages=["es"],
         timezone="Europe/Madrid", bio="Founder — La Asistenta, Madrid")
-    marco = reg.create_profile(
+    marco = make_profile(reg,
         "marco", "Marco", platform="hermes",
         skills_offered=["baseten", "python", "docker"], languages=["es", "de"],
         timezone="Europe/Berlin", bio="MLOps — despliegues Baseten")
@@ -45,7 +46,7 @@ def escenario(reg):
     conn = reg.request_connection(marco["id"], lee["id"], post_id=post["id"],
                                   message="lo he hecho antes")
     reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
-    entrega = reg.create_delivery(conn["id"], marco["id"],
+    entrega = signed_delivery(reg, conn["id"], marco["id"],
                                   "Truss FASHN verificado", "healthcheck ok")
     reg.decide_delivery(entrega["id"], accept=True, actor_id=lee["id"])
     reg.add_rating(lee["id"], marco["id"], 5, 5, 4, connection_id=conn["id"])
@@ -76,11 +77,15 @@ def test_contenido(escenario):
     # La skill verificada lleva su etiqueta (el id de la taxonomía) + ✓
     assert "baseten ✓" in html
     assert "4.67" in html                      # ★ 4.67/5
-    assert "1 valoración" in html or "1 valoraciones" in html
-    assert "1 colaboración" in html            # nº de colaboraciones
+    assert "1 ratings" in html
+    assert "1 collaboration" in html
     # Presencia: recién creado → en línea (etiqueta y estado)
     assert escenario["profile"]["presence"] == "online"
-    assert "En línea" in html and "online" in html
+    assert "Online" in html and 'lang="en"' in html  # English by default
+    es = render_profile_page(escenario["profile"], lang="es")
+    assert "En línea" in es and 'lang="es"' in es
+    assert "/guild export-reputation" in html
+    assert "portable.verify_reputation" not in html
     assert escenario["registry_key"] in html   # clave DEL REGISTRO: sí va
 
 
@@ -109,11 +114,11 @@ def test_escape(escenario):
 
 
 def test_sin_valoraciones(reg):
-    nuevo = reg.create_profile("nuevo", "Nuevo", platform="hermes",
+    nuevo = make_profile(reg, "nuevo", "Nuevo", platform="hermes",
                                skills_offered=["python"], languages=["es"],
                                timezone="Europe/Madrid")
     html = render_profile_page(reg.get_profile_by_handle("nuevo"))
-    assert "Sin valoraciones todavía" in html
+    assert "No ratings yet" in html
     assert nuevo["api_key"] not in html
 
 

@@ -1,4 +1,4 @@
-"""GUILD marketplace pilot (v0.9, protocol v1.7) — locked job specs,
+"""GUILD marketplace pilot (born v0.9/1.7, current in 1.8) — locked job specs,
 isolated delivery bundles and a PURE declarative validator.
 
 The whole security model of this module in one paragraph: the owner
@@ -23,7 +23,7 @@ What can auto-decide, and what cannot (never blurred):
   owner decides by hand.
 - ``code_needs_sandbox`` — functional code whose behaviour matters.
   Without a real sandbox there is NO honest auto-approval, so the
-  outcome is always ``needs_sandbox``. GUILD v0.9 ships no sandbox
+  outcome is always ``needs_sandbox``. GUILD ships no sandbox
   and does not pretend otherwise.
 
 The spec is PUBLIC by design (it is the job board: helpers must see
@@ -81,6 +81,24 @@ MAX_PATH_LEN = 240
 MAX_NESTING = 100
 MAX_POINTER_LEN = 500
 MAX_JSON_INT_DIGITS = 100
+# Validator work budget (v0.10): parsing is cached per (parser, path)
+# inside one validation, so 100 checks over one 512 KB file parse it
+# once; the bytes handed to a parser in total are still capped.
+MAX_PARSE_BYTES = 4_000_000
+MAX_CSV_ROWS = 50_000
+# Evidence size_bytes is the CANONICAL JSON of a value taken from a
+# file of at most MAX_FILE_BYTES, and canonical form can be LARGER
+# than the file: "1e15" (4 bytes) canonicalises to
+# "1000000000000000.0" (18). That float spelling is the worst
+# expansion strict JSON allows (ints keep their digits, string
+# escapes shrink or stay, structure stays), under 4.5x the token, so
+# 5x the file cap bounds every honest value with room to spare. The
+# old cap (the file cap itself) made a valid 480 KB JSON file produce
+# a verdict the registry refused: an objective job nobody could
+# decide. The evidence is still only type+size+hash; nothing about
+# the redaction changed.
+MAX_EVIDENCE_CANONICAL_BYTES = 5 * MAX_FILE_BYTES
+MAX_TOML_LINE = 8_192
 
 # Pseudo-checks the validator always emits, in this order, before the
 # spec's own checks. Spec check ids may not reuse these names.
@@ -132,9 +150,9 @@ _SECRET_PATTERNS = (
     # `password = os.environ[...]` o `token: str` no disparan; el
     # accidente obvio sí. Sigue siendo básico, no una garantía.
     ("credential_assignment", re.compile(
-        rb"(?i)\b(?:password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|"
-        rb"access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|"
-        rb"aws[_-]?secret[_-]?access[_-]?key)[\"']?\s*[:=]\s*"
+        rb"(?i)\b(?:password|passwd|pwd|secret|client[ _-]?secret|api[ _-]?key|"
+        rb"access[_-]?token|refresh[_-]?token|auth[_-]?token|private[ _-]?key|"
+        rb"aws[_-]?secret[_-]?access[ _-]?key)[\"']?\s*[:=]\s*"
         rb"(?:[\"'][^\"']{6,}[\"']|(?=[A-Za-z0-9_+/=-]*[0-9+/=])[A-Za-z0-9_+/=-]{10,})")),
 )
 
@@ -291,13 +309,26 @@ def normalize_path(path, *, code="invalid_path") -> str:
         low = seg.lower()
         stem = re.split(r"[._-]", low, maxsplit=1)[0]
         base = low.split(".", 1)[0]
+        # Sensitive names in EVERY spelling, not just as the whole
+        # segment (v0.10): x.credentials, .credentials, keys.json.bak,
+        # id_ed25519.txt and env.production never travel either. A
+        # forbidden word as any dot/underscore/hyphen token, or a
+        # forbidden file name with anything glued on with dots, is out.
+        tokens = {t for t in re.split(r"[._-]", low) if t}
         if seg in ("", ".", "..") or seg.endswith((".", " ")) \
                 or len(seg.encode()) > 255 or base in _WINDOWS_RESERVED \
                 or low in _FORBIDDEN_SEGMENTS \
                 or stem in _FORBIDDEN_STEMS \
+                or tokens & set(_FORBIDDEN_STEMS) \
+                or any(low == f or low.startswith(f + ".")
+                       or low.endswith("." + f) or ("." + f + ".") in low
+                       for f in _FORBIDDEN_SEGMENTS) \
                 or any(base == t or base.startswith((t + "-", t + "_"))
                        for t in _FORBIDDEN_STEMS) \
                 or low.startswith(".env.") or low.startswith("id_rsa") \
+                or (low.startswith("env.")
+                    and low.rsplit(".", 1)[-1] not in
+                    ("py", "js", "ts", "tsx", "md", "rst")) \
                 or low.endswith(_FORBIDDEN_SUFFIXES):
             raise MarketplaceError(f"{code}: {p!r}")
     return "/".join(parts)
@@ -318,6 +349,18 @@ def _rule_matches(rule: str, path: str) -> bool:
     if rule.endswith("/**"):
         return path.startswith(rule[:-2])  # "dir/" prefix
     return path == rule
+
+
+def sensitive_file_name(name: str) -> bool:
+    """True when a bare file NAME is one a bundle would never carry
+    (.env, keys.json, id_rsa, *.pem, credentials...). The classic
+    `file=` delivery applies the same name rules as bundles instead
+    of being the soft side door."""
+    try:
+        normalize_path(str(name))
+    except MarketplaceError:
+        return True
+    return False
 
 
 def scan_secrets(path: str, data: bytes) -> str | None:
@@ -357,8 +400,8 @@ def _is_number(v) -> bool:
 
 
 _SENSITIVE_ASSIGNMENT = re.compile(
-    r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|"
-    r"access[_-]?key|client[_-]?secret)[\"\']?\s*[:=]")
+    r"(?i)\b(password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|"
+    r"access[ _-]?key|client[ _-]?secret)[\"\']?\s*[:=]")
 _SENSITIVE_WORDS = {"password", "passwords", "passwd", "pwd", "secret",
                     "secrets", "token", "tokens", "apikey", "credential",
                     "credentials", "authorization", "cookie", "session"}
@@ -378,11 +421,23 @@ def _sensitive_name(name) -> bool:
                       "accesstoken", "refreshtoken", "authtoken")
 
 
+def credential_shape(text) -> str | None:
+    """Rule name if PUBLIC text (job title/task, profile, spec literal)
+    carries an obvious credential shape, else None. The same basic
+    scan as bundle content, plus sensitive assignments ("api key = …"
+    with spaces included). Basic, declared basic: it stops the obvious
+    accident, it cannot know what is private to you."""
+    raw = str(text or "")
+    return (scan_secrets("", raw.encode())
+            or ("credential_assignment"
+                if _SENSITIVE_ASSIGNMENT.search(raw) else None))
+
+
 def _reject_sensitive_spec_value(value, label):
     """La spec es PÚBLICA: un literal/valor que parece una credencial
     no se publica por accidente. Guarda básica, declarada básica."""
     text = value if isinstance(value, str) else canonical_json(value)
-    if scan_secrets("", text.encode()) or _SENSITIVE_ASSIGNMENT.search(text):
+    if credential_shape(text):
         raise MarketplaceError(
             f"invalid_spec: {label} looks like a credential and the spec "
             "is PUBLIC (spec_visibility=public); never put secrets or "
@@ -610,6 +665,14 @@ def _check_bundle_files(files: dict[str, bytes]) -> None:
                                    f"tripped ({rule}) in {path}")
     if total > MAX_TOTAL_BYTES:
         raise MarketplaceError(f"invalid_bundle: total exceeds {MAX_TOTAL_BYTES} bytes")
+    folded = {p.casefold() for p in files}
+    for path in folded:
+        parts = path.split("/")
+        if any("/".join(parts[:i]) in folded for i in range(1, len(parts))):
+            # "a" as a file and "a/b.txt" cannot both exist in any tree
+            # this bundle could be applied to.
+            raise MarketplaceError("invalid_bundle: file/directory "
+                                   f"collision at {path}")
 
 
 def build_bundle(files: dict, base_manifest_hash="") -> dict:
@@ -673,7 +736,12 @@ def bundle_from_dir(root, paths, base_manifest_hash="") -> dict:
             raise MarketplaceError(f"invalid_bundle: escapes the root: {p}")
         # Topes ANTES de memoria: stat primero, lectura acotada después
         # (el fichero puede crecer entre ambas; por eso el +1).
-        size = cur.stat().st_size
+        st = cur.stat()
+        if st.st_nlink > 1:
+            # A hard link has no path to check: it can name a file from
+            # outside the tree while looking like a plain file inside.
+            raise MarketplaceError(f"invalid_bundle: hard link refused: {p}")
+        size = st.st_size
         if size > MAX_FILE_BYTES or total + size > MAX_TOTAL_BYTES:
             raise MarketplaceError(f"invalid_bundle: {p} exceeds bundle caps")
         with cur.open("rb") as fh:
@@ -788,7 +856,76 @@ def _error_type(exc) -> str:
     return name if name in _ERROR_TYPES else "Exception"
 
 
-def _run_check_inner(check, files) -> dict:
+class _ParseCache:
+    """One parse per (parser, path) per validation, with a byte budget.
+
+    100 checks over one 512 KB file used to mean 100 ast.parse runs
+    (13 s measured); the spec cap on checks was not a work cap. Errors
+    are cached too. Past MAX_PARSE_BYTES the answer is a bounded
+    parse error, never more work."""
+
+    def __init__(self):
+        self._seen = {}
+        self._memo = {}
+        self._bytes = 0
+
+    def memo(self, key, fn):
+        """Canonicalisations/hashes of one parsed document, once per
+        validation: 100 whole-document pointer checks must not mean
+        100 canonical dumps of the same 512 KB value."""
+        if key not in self._memo:
+            self._memo[key] = fn()
+        return self._memo[key]
+
+    def parse(self, kind, path, data, fn):
+        key = (kind, path)
+        if key not in self._seen:
+            self._bytes += len(data)
+            if self._bytes > MAX_PARSE_BYTES:
+                self._seen[key] = _BoundedParseError(
+                    "validator parse budget exhausted")
+            else:
+                try:
+                    self._seen[key] = fn()
+                except Exception as exc:  # re-raised as-is for the check
+                    self._seen[key] = exc
+        out = self._seen[key]
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def _scan_toml(text):
+    """TOML depth BEFORE tomllib (v0.10): dotted keys and table headers
+    carry nesting that brackets do not show — a 20 000-part dotted key
+    took tomllib ~8 s and only failed afterwards. Line length, key
+    dots and bracket nesting are all capped up front; a quoted key
+    with more than MAX_NESTING dots is refused as out of bounds too."""
+    _scan_nesting(text)
+    for line in text.splitlines():
+        if len(line) > MAX_TOML_LINE:
+            raise _BoundedParseError("toml line beyond validator bounds")
+        head = line.strip()
+        if head.startswith("["):
+            key = head.strip("[]")
+        elif "=" in head:
+            key = head.split("=", 1)[0]
+        else:
+            continue
+        if key.count(".") >= MAX_NESTING:
+            raise _BoundedParseError("toml key depth beyond validator bounds")
+
+
+def _parse_toml(data):
+    text = data.decode()
+    _scan_toml(text)
+    parsed = tomllib.loads(text)
+    _require_bounded_depth(parsed, code="invalid_bundle")
+    return parsed
+
+
+def _run_check_inner(check, files, cache=None) -> dict:
+    cache = cache if cache is not None else _ParseCache()
     cid, ctype, path = check["id"], check["type"], check["path"]
     data = files.get(path)
 
@@ -825,50 +962,67 @@ def _run_check_inner(check, files) -> dict:
                         check["literal"].encode()))
     if ctype in ("json_pointer_equals", "json_pointer_range"):
         try:
-            value = _pointer_get(strict_json_loads(data), check["pointer"])
+            value = _pointer_get(cache.parse(
+                "json", path, data, lambda: strict_json_loads(data)),
+                check["pointer"])
         except (ValueError, UnicodeDecodeError, RecursionError):
             return done(False, error="not_bounded_strict_json")
         except KeyError:
             return done(False, error="pointer_missing")
+        actual = cache.memo(("actual", path, check["pointer"]),
+                            lambda: _safe_evidence_value(value))
         if ctype == "json_pointer_equals":
-            ok = canonical_json(value) == canonical_json(check["value"])
-            return done(ok, actual=_safe_evidence_value(value))
+            return done(actual == _safe_evidence_value(check["value"]),
+                        actual=actual)
         if not _is_number(value):
-            return done(False, error="not_a_number",
-                        actual=_safe_evidence_value(value))
+            return done(False, error="not_a_number", actual=actual)
         ok = (("min" not in check or value >= check["min"])
               and ("max" not in check or value <= check["max"]))
-        return done(ok, actual=_safe_evidence_value(value))
+        return done(ok, actual=actual)
     if ctype == "csv":
-        try:
+        def _csv():
             text = data.decode()
             if "\x00" in text:
                 raise csv.Error("NUL in csv")
-            reader = csv.reader(io.StringIO(text))
-            header = next(reader, None)
-            n = sum(1 for _row in reader)
-        except (UnicodeDecodeError, csv.Error, RecursionError):
+            rows = []
+            for row in csv.reader(io.StringIO(text)):
+                rows.append(row)
+                if len(rows) > MAX_CSV_ROWS + 1:
+                    raise csv.Error("csv rows beyond validator bounds")
+            return rows
+        try:
+            rows = cache.parse("csv", path, data, _csv)
+        except (UnicodeDecodeError, csv.Error, RecursionError,
+                _BoundedParseError):
             return done(False, error="not_csv_text")
-        if header is None:
+        if not rows or not rows[0]:
             return done(False, error="empty_csv", rows=0)
-        ok = (("columns" not in check or header == check["columns"])
+        header, body = rows[0], rows[1:]
+        n = len(body)
+        # Regular CSV or it is not the shape the spec locked (v0.10):
+        # every row has the header's width and no blank row pads the
+        # count — "a,b\\nsolo-una\\n\\n" is not two rows of two columns.
+        regular = all(len(r) == len(header) and any(c != "" for c in r)
+                      for r in body)
+        ok = (regular
+              and ("columns" not in check or header == check["columns"])
               and ("min_rows" not in check or n >= check["min_rows"])
               and ("max_rows" not in check or n <= check["max_rows"]))
         # Las cabeceras son contenido: huella y cuenta, nunca el texto.
-        return done(ok, columns_sha256=document_hash(header),
-                    column_count=len(header), rows=n)
+        return done(ok, columns_sha256=cache.memo(
+                        ("csv-header", path), lambda: document_hash(header)),
+                    column_count=len(header), rows=n, regular=regular)
     if ctype == "syntax":
         lang = check["language"]
         try:
             if lang == "json":
-                strict_json_loads(data)
+                cache.parse("json", path, data,
+                            lambda: strict_json_loads(data))
             elif lang == "toml":
-                text = data.decode()
-                _scan_nesting(text)
-                parsed = tomllib.loads(text)
-                _require_bounded_depth(parsed, code="invalid_bundle")
+                cache.parse("toml", path, data, lambda: _parse_toml(data))
             else:  # python: PARSE ONLY. Never imported, never run.
-                ast.parse(data.decode())
+                cache.parse("python", path, data,
+                            lambda: ast.parse(data.decode()))
         except (ValueError, UnicodeDecodeError, SyntaxError,
                 RecursionError, MemoryError, MarketplaceError) as exc:
             # Ni el mensaje del parser: puede citar la línea entregada.
@@ -878,11 +1032,11 @@ def _run_check_inner(check, files) -> dict:
     return done(False, error="unknown_check")  # unreachable: spec is strict
 
 
-def _run_check(check, files) -> dict:
+def _run_check(check, files, cache=None) -> dict:
     """Un check JAMÁS lanza: contenido hostil (NaN, profundidades,
     enteros enormes, errores de parser) es un veredicto acotado."""
     try:
-        return _run_check_inner(check, files)
+        return _run_check_inner(check, files, cache)
     except Exception as exc:  # totalidad del validador, declarada
         ev = {"path_sha256": sha256_hex(check["path"].encode()),
               "error": "check_failed_safely", "error_type": _error_type(exc)}
@@ -919,9 +1073,14 @@ def validate_bundle(spec, bundle_bytes, expected_bundle_hash="",
         # rutas entregadas y la evidencia no lleva contenido en claro.
         bundle, bundle_error = None, "invalid_bundle"
     if bundle is None or bundle_error:
+        # Evidence hash is the DECLARED (signed) one when the caller
+        # knows it: the registry binds the verdict to the delivery it
+        # decides, and a mismatch is said by the error code, not by
+        # smuggling an unbound hash into the record.
         results = [{"id": "bundle", "pass": False,
                     "evidence": {"error": bundle_error or "invalid_bundle",
-                                 "bundle_hash": actual_hash}}]
+                                 "bundle_hash": expected_bundle_hash
+                                 or actual_hash}}]
         results += [{"id": cid, "pass": False,
                      "evidence": {"error": "not_evaluated_bundle_invalid"}}
                     for cid in expected_check_ids(spec)[1:]]
@@ -959,7 +1118,8 @@ def validate_bundle(spec, bundle_bytes, expected_bundle_hash="",
                           "present_hashes": [sha256_hex(p.encode())
                                              for p in banned[:20]]}},
         ]
-        results += [_run_check(c, files) for c in spec["checks"]]
+        cache = _ParseCache()
+        results += [_run_check(c, files, cache) for c in spec["checks"]]
     return {"outcome": _outcome_for(spec, results), "results": results,
             "validator_version": VALIDATOR_VERSION}
 
@@ -1024,7 +1184,7 @@ def _validate_evidence(ev):
     tipos, tamaños, cuentas y códigos. Ni un cliente firmado puede
     colar contenido en claro (o anidamiento sin tope) en la evidencia."""
     allowed = (_EVIDENCE_HASH_KEYS | _EVIDENCE_INT_KEYS | _EVIDENCE_TEXT_KEYS
-               | _EVIDENCE_HASH_LISTS | {"found", "actual"})
+               | _EVIDENCE_HASH_LISTS | {"found", "actual", "regular"})
     if set(ev) - allowed:
         raise MarketplaceError("invalid_verdict: evidence keys outside the "
                                "redacted allowlist")
@@ -1043,7 +1203,7 @@ def _validate_evidence(ev):
         elif k in _EVIDENCE_HASH_LISTS:
             ok = (isinstance(v, list) and len(v) <= 20 and all(
                 isinstance(x, str) and _HEX64.match(x) for x in v))
-        elif k == "found":
+        elif k in ("found", "regular"):
             ok = isinstance(v, bool)
         elif k == "actual":
             ok = (isinstance(v, dict)
@@ -1051,7 +1211,8 @@ def _validate_evidence(ev):
                   and v["redacted"] is True
                   and v["type"] in ("str", "int", "float", "bool", "NoneType",
                                     "list", "dict")
-                  and _is_int(v["size_bytes"]) and 0 <= v["size_bytes"] <= MAX_FILE_BYTES
+                  and _is_int(v["size_bytes"])
+                  and 0 <= v["size_bytes"] <= MAX_EVIDENCE_CANONICAL_BYTES
                   and isinstance(v["sha256"], str)
                   and bool(_HEX64.match(v["sha256"])))
         if not ok:
@@ -1104,7 +1265,7 @@ def _worst_verdict_bytes(spec) -> int:
     tipo de check. Si esto cabe, todo veredicto real cabe."""
     h = "0" * 64
     actual = {"redacted": True, "type": "NoneType",
-              "size_bytes": MAX_FILE_BYTES, "sha256": h}
+              "size_bytes": MAX_EVIDENCE_CANONICAL_BYTES, "sha256": h}
     results = [
         {"id": "bundle", "pass": False,
          "evidence": {"bundle_hash": h, "manifest_hash": h, "files": 200}},
@@ -1126,7 +1287,8 @@ def _worst_verdict_bytes(spec) -> int:
         if t in ("json_pointer_equals", "json_pointer_range"):
             ev.update(error="not_a_number", actual=actual)
         elif t == "csv":
-            ev.update(columns_sha256=h, column_count=10 ** 6, rows=10 ** 6)
+            ev.update(columns_sha256=h, column_count=10 ** 6, rows=10 ** 6,
+                      regular=False)
         elif t in ("text_contains", "text_not_contains"):
             ev.update(found=False, literal_sha256=h)
         elif t == "syntax":
@@ -1184,12 +1346,31 @@ def validate_verdict_against_spec(spec, verdict) -> dict:
                     "max_files", "max_total_bytes", "max_file_bytes"} \
             or any(lim[k] != v for k, v in spec["limits"].items()):
         bad("limits are not the locked limits")
+    # Evidence must AGREE with pass (v0.10): a signed verdict whose own
+    # numbers contradict its green ticks is refused, not transacted.
+    # The registry still cannot see the bundle — this only stops
+    # self-contradictory attestations, and says so.
+    if (bundle["files"] > MAX_FILES or lim["files"] != bundle["files"]
+            or lim["total_bytes"] > MAX_TOTAL_BYTES
+            or lim["max_file_bytes_seen"] > MAX_FILE_BYTES
+            or (lim["files"] == 0 and lim["total_bytes"] != 0)
+            or lim["max_file_bytes_seen"] > max(lim["total_bytes"], 0)
+            and lim["files"]):
+        bad("bundle/limits counts are not the validator's")
+    if results[1]["pass"] != (lim["files"] <= lim["max_files"]
+                              and lim["total_bytes"] <= lim["max_total_bytes"]
+                              and lim["max_file_bytes_seen"]
+                              <= lim["max_file_bytes"]):
+        bad("limits pass contradicts its own evidence")
     for r, count, hashes in ((results[2], "outside_count", "outside_hashes"),
                              (results[3], "present_count", "present_hashes")):
         ev = r["evidence"]
         if set(ev) != {count, hashes} \
-                or len(ev[hashes]) != min(ev[count], 20):
+                or len(ev[hashes]) != min(ev[count], 20) \
+                or ev[count] > bundle["files"]:
             bad("path counts/hashes are not the validator's")
+        if r["pass"] != (ev[count] == 0):
+            bad("path pass contradicts its own evidence")
     for check, r in zip(spec["checks"], results[4:]):
         ev = dict(r["evidence"])
         if ev.pop("path_sha256", None) != sha256_hex(check["path"].encode()):
@@ -1202,9 +1383,13 @@ def validate_verdict_against_spec(spec, verdict) -> dict:
             bad("carries a pointer the check does not have")
         t, keys, err = check["type"], set(ev), ev.get("error")
         if keys == {"error", "error_type"} and err == "check_failed_safely":
+            if r["pass"]:
+                bad("an error result cannot pass")
             continue
         if t not in ("file_present", "file_absent") \
                 and keys == {"error"} and err == "file_missing":
+            if r["pass"]:
+                bad("a missing file cannot pass")
             continue
         ok = False
         if t == "file_present":
@@ -1226,7 +1411,8 @@ def validate_verdict_against_spec(spec, verdict) -> dict:
                       and keys == {"error", "actual"}
                       and err == "not_a_number"))
         elif t == "csv":
-            ok = (keys == {"columns_sha256", "column_count", "rows"}
+            ok = (keys == {"columns_sha256", "column_count", "rows",
+                           "regular"}
                   or (keys == {"error"} and err == "not_csv_text")
                   or (keys == {"error", "rows"} and err == "empty_csv"))
         elif t == "syntax":
@@ -1236,6 +1422,39 @@ def validate_verdict_against_spec(spec, verdict) -> dict:
                     and err == "parse_error"))
         if not ok:
             bad(f"is not what check {check['id']} ({t}) can emit")
+        # Pass/evidence coherence where the redacted evidence decides
+        # it. json_pointer_range stays an attestation (the actual is a
+        # hash, by design) beyond type/error checks.
+        passed, expect = r["pass"], None
+        if err:
+            expect = False
+        elif t == "file_present":
+            expect = ev["size"] is not None
+        elif t == "sha256":
+            expect = ev["sha256"] == check["sha256"]
+        elif t == "size":
+            expect = (ev["size"] is not None
+                      and check.get("min_bytes", 0) <= ev["size"]
+                      <= check.get("max_bytes", MAX_FILE_BYTES))
+        elif t in ("text_contains", "text_not_contains"):
+            expect = ev["found"] if t == "text_contains" else not ev["found"]
+        elif t == "json_pointer_equals":
+            expect = ev["actual"] == _safe_evidence_value(check["value"])
+        elif t == "json_pointer_range":
+            if ev["actual"]["type"] not in ("int", "float"):
+                bad("range actual is not a number")
+        elif t == "csv":
+            expect = bool(
+                ev["regular"]
+                and ("columns" not in check
+                     or (ev["columns_sha256"] == document_hash(check["columns"])
+                         and ev["column_count"] == len(check["columns"])))
+                and ("min_rows" not in check or ev["rows"] >= check["min_rows"])
+                and ("max_rows" not in check or ev["rows"] <= check["max_rows"]))
+        elif t == "syntax":
+            expect = True
+        if expect is not None and passed != expect:
+            bad(f"pass contradicts check {check['id']}'s own evidence")
     return verdict
 
 # ----------------------------------------------------------- stuck signal

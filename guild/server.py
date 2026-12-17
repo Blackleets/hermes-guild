@@ -1,6 +1,6 @@
 """Servidor del registro GUILD — REST real con la stdlib (http.server).
 
-Implementa los endpoints del protocolo (PROTOCOL.md v1.7) sobre el
+Implementa los endpoints del protocolo (PROTOCOL.md 1.8) sobre el
 Registry SQLite: sin frameworks externos. Pensado para ejecutarse como
 el registro central de una comunidad (o en local para desarrollo):
 
@@ -25,10 +25,11 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import marketplace, matching
 from .profile_page import render_not_found, render_profile_page
@@ -45,56 +46,10 @@ class _HttpError(Exception):
 
 
 def _status_for(exc: GuildError) -> int:
-    # v0.8.1: the registry/client messages go through i18n (English by
-    # default, Spanish with GUILD_LANG=es), so every rule matches its
-    # distinctive fragment in BOTH languages — the status must not
-    # depend on the language the server happens to run in.
-    msg = str(exc)
-    # Conflicto de integridad (v0.6.1, F4): el sobre almacenado ya no
-    # es el firmado — es un 409, y va ANTES que la regla genérica de
-    # «manipulado/tampered»→403 porque el mensaje la contiene.
-    if "huella del sobre" in msg or "envelope's fingerprint" in msg:
-        return 409
-    # v0.9 stable codes (registry._forbidden/_conflict/_invalid and
-    # guild/marketplace.py): the prefix decides, in either language.
-    if msg.startswith(("forbidden:", "prohibido:")):
-        return 403
-    if msg.startswith(("conflict:", "conflicto:")):
-        return 409
-    if msg.startswith(("invalid:", "inválido:")):
-        return 422
-    if any(code in msg for code in (
-            "invalid_spec:", "invalid_bundle:", "invalid_verdict:",
-            "invalid_rating:", "invalid_draft:", "invalid_path:",
-            "stuck_signal_off:", "metadata_not_approved:",
-            "snapshot_not_approved:")):
-        return 422
-    if ("ya existe" in msg or "ya está" in msg
-            or "already exists" in msg or "is already" in msg):
-        return 409
-    if ("vacía" in msg or "van de 1 a 5" in msg or "handle vacío" in msg
-            or "need_type" in msg or "tipo de necesidad" in msg
-            or "fecha límite" in msg or "disponibilidad inválida" in msg
-            or "contrato inválido" in msg or "skills_covered" in msg
-            or "demasiado largo" in msg
-            or "empty handle" in msg or "not empty" in msg
-            or "ratings go from 1 to 5" in msg
-            or "invalid need type" in msg or "invalid contract deadline" in msg
-            or "invalid availability" in msg or "invalid contract:" in msg
-            or "rejection reason too long" in msg):
-        return 422
-    if "límite anti-spam" in msg or "anti-spam limit" in msg:
-        return 422
-    if ("canal" in msg or "bloqueo" in msg or "suspendido" in msg
-            or "manipulado" in msg or "firma" in msg
-            or "solo el autor" in msg
-            or "channel" in msg or "a block between" in msg
-            or "suspended" in msg or "tampered" in msg
-            or "signature" in msg or "only the author" in msg):
-        return 403
-    if "inexistente" in msg or "does not exist" in msg:
-        return 404
-    return 400
+    """The error's OWN stable status (v0.10). Never the message: it can
+    quote user text, and a handle called "ya existe" must not choose
+    its own HTTP status. Uncoded errors are 400."""
+    return exc.status or 400
 
 
 class GuildHTTPServer(ThreadingHTTPServer):
@@ -103,6 +58,8 @@ class GuildHTTPServer(ThreadingHTTPServer):
     def __init__(self, address, registry: Registry):
         super().__init__(address, _Handler)
         self.registry = registry
+        self.join_times = {}   # ip -> [timestamps], registration quota
+        self.join_lock = threading.Lock()
 
 
 def make_server(db_path, host="127.0.0.1", port=8787, limits=None) -> GuildHTTPServer:
@@ -134,6 +91,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -201,6 +160,7 @@ class _Handler(BaseHTTPRequestHandler):
         cursor = after
         start = time.monotonic()
         last_ping = start
+        pairs_now, pairs_at, pairs_cursor = {}, 0.0, None
 
         def emit(obj, event_id=None):
             nonlocal last_ping
@@ -216,7 +176,13 @@ class _Handler(BaseHTTPRequestHandler):
             while True:
                 try:
                     page = stream_reg.events_for(me_id, after=cursor)
-                    pairs_now = stream_reg.match_pairs(me_id)
+                    # Matches recomputed when any write moved the
+                    # cursor or every 10 s — not on every 0.4 s tick.
+                    if (page["next_cursor"] != pairs_cursor
+                            or time.monotonic() - pairs_at >= 10):
+                        pairs_now = stream_reg.match_pairs(me_id)
+                        pairs_at = time.monotonic()
+                        pairs_cursor = page["next_cursor"]
                 except Exception:
                     # Un bloqueo transitorio de SQLite (otro hilo
                     # escribiendo) no mata la escucha: se reintenta
@@ -275,14 +241,9 @@ class _Handler(BaseHTTPRequestHandler):
         return value
 
     def _body(self) -> dict:
-        length = self._content_length()
-        if length > MAX_BODY_BYTES:
-            raise _HttpError(413, "request body too large")
-        if not length:
+        raw = getattr(self, "_raw_body", b"") or b""
+        if not raw:
             return {}
-        raw = self.rfile.read(length)
-        if len(raw) != length:
-            raise _HttpError(400, "truncated request body")
         try:
             body = marketplace.strict_json_loads(raw)
         except (ValueError, UnicodeDecodeError, RecursionError):
@@ -296,24 +257,40 @@ class _Handler(BaseHTTPRequestHandler):
         key = header.removeprefix("Bearer ").strip()
         prof = self.reg.auth_by_api_key(key) if key else None
         if prof is None:
-            self._send(401, {"error": "API key ausente o inválida"})
+            self._send(401, {"error": "missing or invalid API key"})
         return prof
 
     # -- enrutado ---------------------------------------------------------
     def _route(self, method: str):
         parsed = urlparse(self.path)
-        parts = [p for p in parsed.path.split("/") if p]
+        parts = [unquote(p) for p in parsed.path.split("/") if p]
         query = parse_qs(parsed.query)
+        self._raw_body = b""
         try:
             if len(self.path) > 2048:
+                self.close_connection = True
                 raise _HttpError(414, "request target too long")
-            if method == "GET" and self._content_length():
+            # Consume the body BEFORE routing (v0.10): an auth failure
+            # or a 404 with an unread body must never let those bytes
+            # be parsed as the next request on a keep-alive socket.
+            length = self._content_length()
+            if method == "GET" and length:
+                self.close_connection = True
                 raise _HttpError(400, "GET takes no body")
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+                raise _HttpError(413, "request body too large")
+            if length:
+                self._raw_body = self.rfile.read(length)
+                if len(self._raw_body) != length:
+                    self.close_connection = True
+                    raise _HttpError(400, "truncated request body")
             return self._dispatch(method, parts, query)
         except _HttpError as exc:
             return self._send(exc.code, {"error": exc.message})
         except GuildError as exc:
-            return self._send(_status_for(exc), {"error": str(exc)})
+            return self._send(_status_for(exc),
+                              {"error": str(exc), "code": exc.code})
         except (ValueError, TypeError, KeyError, AttributeError,
                 OverflowError, UnicodeError):
             # Entrada mal formada que llegó más hondo de lo previsto:
@@ -329,6 +306,19 @@ class _Handler(BaseHTTPRequestHandler):
             # HTTP que mueren no retienen conexiones para siempre.
             self.reg.close_thread_connection()
 
+    @staticmethod
+    def _page_query(query):
+        out = []
+        for key in ("limit", "offset"):
+            raw = query.get(key, [None])[0]
+            if raw is None:
+                out.append(None if key == "limit" else 0)
+            elif re.fullmatch(r"[0-9]{1,9}", raw):
+                out.append(int(raw))
+            else:
+                raise _HttpError(422, f"{key} must be a non-negative integer")
+        return out
+
     def _dispatch(self, method, parts, query):
         reg = self.reg
         # Página web pública del perfil (fuera de /v1 a propósito:
@@ -336,18 +326,31 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and len(parts) == 2 and parts[0] == "b":
             return self._profile_page(parts[1])
         if parts[:1] != ["v1"]:
-            return self._send(404, {"error": "ruta no encontrada"})
+            return self._send(404, {"error": "route not found"})
 
         # ---- altas y lecturas públicas
         if method == "POST" and parts == ["v1", "profiles"]:
+            # Registration is the one unauthenticated write: a plain
+            # per-IP quota (30/hour) bounds profile spam in the pilot.
+            # It is not Sybil resistance and is not claimed as such.
+            now = time.time()
+            with self.server.join_lock:
+                seen = [t for t in self.server.join_times.get(
+                    self.client_address[0], []) if now - t < 3600]
+                if len(seen) >= 30:
+                    raise _HttpError(429, "registration quota for this hour")
+                seen.append(now)
+                self.server.join_times[self.client_address[0]] = seen
             b = self._body()
             prof = reg.create_profile(
                 b.get("handle", ""), b.get("display_name", ""),
                 platform=b.get("platform", "other"),
                 skills_offered=b.get("skills_offered"), skills_wanted=b.get("skills_wanted"),
                 languages=b.get("languages"), timezone=b.get("timezone", ""),
-                bio=b.get("bio", ""))
-            return self._send(201, prof)  # incluye api_key y private_key UNA sola vez
+                bio=b.get("bio", ""), public_key=b.get("public_key", ""),
+                enc_public_key=b.get("enc_public_key", ""),
+                identity_proof=b.get("identity_proof", ""))
+            return self._send(201, prof)  # api_key once; NO private keys, ever
 
         if method == "GET" and parts == ["v1", "stats"]:
             return self._send(200, reg.stats())
@@ -356,10 +359,14 @@ class _Handler(BaseHTTPRequestHandler):
             # Lista pública de perfiles (v0.8): los mismos dicts
             # públicos que sirve /b/<handle> — sin hashes ni claves.
             # La necesita el dashboard en modo remoto.
-            return self._send(200, reg.list_profiles(include_paused=True))
+            limit, offset = self._page_query(query)
+            return self._send(200, reg.list_profiles(
+                include_paused=True, limit=limit, offset=offset))
 
         if method == "GET" and parts == ["v1", "posts"]:
-            return self._send(200, reg.list_posts())
+            limit, offset = self._page_query(query)
+            return self._send(200, reg.list_posts(limit=limit,
+                                                  offset=offset))
 
         if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "posts"]:
             # One need by id (v0.9), closed ones included, with its
@@ -368,7 +375,7 @@ class _Handler(BaseHTTPRequestHandler):
             # exactly what will be checked; never put secrets in one.
             post = reg.get_post(parts[2])
             if not post:
-                return self._send(404, {"error": "necesidad no encontrada"})
+                return self._send(404, {"error": "need not found"})
             return self._send(200, post)
 
         if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "posts"] \
@@ -383,7 +390,7 @@ class _Handler(BaseHTTPRequestHandler):
                 and parts[2] != "me":
             prof = reg.get_profile_by_handle(parts[2])
             if not prof:
-                return self._send(404, {"error": "perfil no encontrado"})
+                return self._send(404, {"error": "profile not found"})
             return self._send(200, prof)
 
         # ---- todo lo demás exige autenticación
@@ -414,6 +421,26 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and parts == ["v1", "profiles", "me", "reputation-export"]:
             return self._send(200, reg.export_reputation(me["id"]))
 
+        if method == "POST" and parts == ["v1", "profiles", "me", "identity"]:
+            return self._send(200, reg.rotate_identity(
+                me["id"], public_key=b.get("public_key", ""),
+                enc_public_key=b.get("enc_public_key", ""),
+                identity_proof=b.get("identity_proof", "")))
+
+        if method == "POST" and parts == ["v1", "profiles", "me", "api-key", "rotate"]:
+            return self._send(200, reg.rotate_api_key(me["id"]))
+
+        if method == "POST" and parts == ["v1", "profiles", "me", "api-key", "revoke"]:
+            return self._send(200, reg.revoke_api_key(me["id"]))
+
+        if method == "POST" and parts == ["v1", "blocks", "remove"]:
+            return self._send(200, reg.unblock(me["id"],
+                                               b.get("blocked_id", "")))
+
+        if method == "POST" and parts == ["v1", "reports", "withdraw"]:
+            return self._send(200, reg.withdraw_report(
+                me["id"], b.get("reported_id", "")))
+
         if method == "POST" and parts == ["v1", "heartbeat"]:
             reg.heartbeat(me["id"])
             return self._send(200, {"ok": True})
@@ -423,9 +450,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         if method == "POST" and parts == ["v1", "posts"]:
             if not b.get("need_type"):
-                raise GuildError("need_type es requerido: declara el tipo de "
-                                 "necesidad (experiencia|activo|revision|"
-                                 "capacidad|local)")
+                raise GuildError("need_type is required: experiencia|"
+                                 "activo|revision|capacidad|local",
+                                 code="invalid", status=422)
             post = reg.create_post(me["id"], b.get("project", ""), b.get("task", ""),
                                    b.get("required_skills") or [],
                                    b.get("offer_type", "reputacion"),
@@ -441,9 +468,9 @@ class _Handler(BaseHTTPRequestHandler):
             # Idempotente; {"resolved": true} la cierra como resuelta.
             post = reg.get_post(parts[2])
             if not post:
-                return self._send(404, {"error": "necesidad no encontrada"})
+                return self._send(404, {"error": "need not found"})
             if me["id"] != post["author_id"]:
-                return self._send(403, {"error": "solo el autor puede cerrar su necesidad"})
+                return self._send(403, {"error": "only the author can close their need"})
             return self._send(200, reg.close_post(
                 parts[2], author_id=me["id"],
                 status="resolved" if self._bool(b, "resolved", required=False) else "closed"))
@@ -458,18 +485,18 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "connections"]:
             conn = reg.get_connection(parts[2])
             if not conn:
-                return self._send(404, {"error": "conexión no encontrada"})
+                return self._send(404, {"error": "connection not found"})
             if me["id"] not in (conn["requester_id"], conn["target_id"]):
-                return self._send(403, {"error": "no eres parte de esta conexión"})
+                return self._send(403, {"error": "you are not a party to this connection"})
             return self._send(200, conn)
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "connections"] \
                 and parts[3] == "decide":
             conn = reg.get_connection(parts[2])
             if not conn:
-                return self._send(404, {"error": "conexión no encontrada"})
+                return self._send(404, {"error": "connection not found"})
             if me["id"] != conn["target_id"]:
-                return self._send(403, {"error": "solo el dueño (destinatario) decide la conexión"})
+                return self._send(403, {"error": "only the owner (target) decides the connection"})
             # `reason` (v0.6.1, F3): motivo opcional del rechazo,
             # visible para el solicitante en la conexión y su evento.
             return self._send(200, reg.decide_connection(
@@ -496,31 +523,31 @@ class _Handler(BaseHTTPRequestHandler):
             # la necesita para descifrarla en su cliente (v0.6).
             d = reg.get_delivery(parts[2])
             if not d:
-                return self._send(404, {"error": "entrega no encontrada"})
+                return self._send(404, {"error": "delivery not found"})
             conn = reg.get_connection(d["connection_id"])
             if me["id"] not in (conn["requester_id"], conn["target_id"]):
-                return self._send(403, {"error": "no eres parte de la conexión de esta entrega"})
+                return self._send(403, {"error": "you are not a party to this delivery connection"})
             return self._send(200, d)
 
         if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
                 and parts[3] == "verify":
             d = reg.get_delivery(parts[2])
             if not d:
-                return self._send(404, {"error": "entrega no encontrada"})
+                return self._send(404, {"error": "delivery not found"})
             conn = reg.get_connection(d["connection_id"])
             if me["id"] not in (conn["requester_id"], conn["target_id"]):
-                return self._send(403, {"error": "no eres parte de la conexión de esta entrega"})
+                return self._send(403, {"error": "you are not a party to this delivery connection"})
             return self._send(200, reg.verify_delivery(parts[2]))
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
                 and parts[3] == "decide":
             d = reg.get_delivery(parts[2])
             if not d:
-                return self._send(404, {"error": "entrega no encontrada"})
+                return self._send(404, {"error": "delivery not found"})
             conn = reg.get_connection(d["connection_id"])
             if me["id"] == d["author_id"] or me["id"] not in (
                     conn["requester_id"], conn["target_id"]):
-                return self._send(403, {"error": "solo el dueño (la otra parte) decide la entrega"})
+                return self._send(403, {"error": "only the owner (the other party) decides the delivery"})
             return self._send(200, reg.decide_delivery(
                 parts[2], self._bool(b, "accept"), b.get("notes", ""),
                 actor_id=me["id"]))
@@ -539,13 +566,13 @@ class _Handler(BaseHTTPRequestHandler):
                 and parts[3] == "verdict":
             d = reg.get_delivery(parts[2])
             if not d:
-                return self._send(404, {"error": "entrega no encontrada"})
+                return self._send(404, {"error": "delivery not found"})
             conn = reg.get_connection(d["connection_id"])
             if me["id"] not in (conn["requester_id"], conn["target_id"]):
-                return self._send(403, {"error": "no eres parte de la conexión de esta entrega"})
+                return self._send(403, {"error": "you are not a party to this delivery connection"})
             verdict = reg.get_verdict(parts[2])
             if not verdict:
-                return self._send(404, {"error": "sin veredicto todavía"})
+                return self._send(404, {"error": "no verdict yet"})
             return self._send(200, verdict)
 
         if method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "deliveries"] \
@@ -567,7 +594,7 @@ class _Handler(BaseHTTPRequestHandler):
             rid = reg.report(me["id"], b.get("reported_id", ""), b.get("reason", ""))
             return self._send(201, {"ok": True, "report_id": rid})
 
-        return self._send(404, {"error": "ruta no encontrada"})
+        return self._send(404, {"error": "route not found"})
 
     do_GET = lambda self: self._route("GET")
     do_POST = lambda self: self._route("POST")
@@ -575,14 +602,14 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Servidor del registro GUILD")
+    ap = argparse.ArgumentParser(description="GUILD registry server")
     ap.add_argument("--db", default=os.environ.get("GUILD_DB", "guild-registry.db"))
     ap.add_argument("--host", default=os.environ.get("GUILD_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("GUILD_PORT", "8787")))
     ap.add_argument("--rotate-key", action="store_true",
-                    help="rota la clave de firma del registro (fichero 0600 "
-                         "junto a la base o GUILD_REGISTRY_KEY_FILE) y sale, "
-                         "sin arrancar el servidor")
+                    help="rotate the registry signing key (0600 file "
+                         "beside the database or GUILD_REGISTRY_KEY_FILE) "
+                         "and exit, without starting the server")
     args = ap.parse_args(argv)
     if args.rotate_key:
         reg = Registry(args.db)
@@ -590,15 +617,15 @@ def main(argv=None) -> int:
             res = reg.rotate_registry_key()
         finally:
             reg.close()
-        print("🔐 Clave del registro rotada.")
-        print(f"   pública antigua: {res['old_public_key']}")
-        print(f"   pública nueva:   {res['new_public_key']} (ya se sirve en /v1/stats)")
-        print(f"   fichero: {res['key_file']}")
-        print("   Los exports firmados con la antigua SOLO verifican contra "
-              "la pública antigua.")
+        print("🔐 Registry key rotated.")
+        print(f"   old public key: {res['old_public_key']}")
+        print(f"   new public key: {res['new_public_key']} (now served at /v1/stats)")
+        print(f"   key file: {res['key_file']}")
+        print("   Exports signed with the old key ONLY verify against "
+              "the old public key.")
         return 0
     server = make_server(args.db, host=args.host, port=args.port)
-    print(f"⚔️ Registro GUILD escuchando en http://{args.host}:{args.port} (db: {args.db})")
+    print(f"⚔️ GUILD registry listening on http://{args.host}:{args.port} (db: {args.db})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

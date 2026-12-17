@@ -1,5 +1,8 @@
 # Instalación limpia desde cero — probada (v0.7.0 «Sobre»)
 
+> **HISTÓRICO:** evidencia de la versión que nombra este informe, no de v0.10.0/1.8. Rutas locales saneadas. QA vigente: `../TESTING.md` y `v010-qa-20261217.md`.
+
+
 **Resultado: 9/9 comprobaciones, exit 0.** Transcripción completa
 de la corrida final: `docs/clean-install-test-transcript.txt`.
 Script: `scripts/demo_clean_install.py` (repetible).
@@ -19,7 +22,7 @@ atajos del sandbox.
 2. **Clon fresco**: `git clone` de ese repo a otro directorio.
 3. **Instalación por la release**: con un `HERMES_HOME` virgen y
    el checkout oficial de Hermes v0.23.0
-   (`~/workspace/hermes-release-check`, limpio en `2bd378ed`):
+   (`<local-checkout>`, limpio en `2bd378ed`):
    `hermes plugins install file://<clon> --enable --yes-deps`.
    Con su escaneo de seguridad por defecto, sin `--force` ni
    saltos. Nota de uso real: la CLI interpreta una ruta pelada

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Demo E2E de GUILD — dos builders, dos plataformas, un proyecto real.
+"""Demo E2E de GUILD — tres perfiles del cliente de referencia (uno de control), etiquetas de plataforma, un proyecto de ejemplo.
 
 Lee (en Muse) está atascado desplegando su modelo de probador virtual
 en Baseten para La Asistenta. Marco (en Hermes, Berlín) ya lo ha hecho.
@@ -30,14 +30,14 @@ def main() -> int:
     tmp = tempfile.mkdtemp(prefix="guild-demo-")
     reg = Registry(Path(tmp) / "demo.db")
     try:
-        step(1, "JOIN — dos builders se unen a la red abierta")
+        step(1, "JOIN — perfiles de demo en un registro local efímero")
         lee = GuildClient(registry=reg)
         p_lee = lee.join("lee", "Lee Renteria", "muse",
                          skills_offered=["python", "nextjs", "twilio-voz", "whatsapp-api"],
                          skills_wanted=["baseten"], languages=["es", "en"],
                          timezone="Europe/Madrid", bio="Founder — La Asistenta, Madrid")
         print(f"    @{p_lee['handle']} · plataforma {p_lee['platform']} · "
-              f"API key {p_lee['api_key'][:12]}… · reputación {p_lee['reputation_score']}/5 · "
+              f"claves generadas en cliente (API key nunca impresa) · reputación {p_lee['reputation_score']}/5 · "
               f"presencia: {p_lee['presence']} · disponibilidad: {p_lee['availability']}")
         marco = GuildClient(registry=reg)
         p_marco = marco.join("marco", "Marco", "hermes",

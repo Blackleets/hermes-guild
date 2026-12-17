@@ -1,5 +1,8 @@
 # GUILD — Prueba del puente Muse ↔ Hermes (v0.7.0 «Sobre»)
 
+> **HISTÓRICO:** evidencia de la versión que nombra este informe, no de v0.10.0/1.8. Rutas locales saneadas. QA vigente: `../TESTING.md` y `v010-qa-20261217.md`.
+
+
 **Qué se probó.** El flujo cruzado completo entre las dos
 superficies reales que existen hoy, sobre UN registro local
 compartido (SQLite — el modelo local-first declarado: no hay

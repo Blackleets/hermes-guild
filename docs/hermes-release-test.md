@@ -1,5 +1,8 @@
 # Prueba en RELEASE OFICIAL de Hermes — GUILD v0.6.0 (cierre del límite «sin probar en release oficial»)
 
+> **HISTÓRICO:** evidencia de la versión que nombra este informe, no de v0.10.0/1.8. Rutas locales saneadas. QA vigente: `../TESTING.md` y `v010-qa-20261217.md`.
+
+
 **Fecha:** 2026-11-06 · **Resultado: 13/13 comprobaciones en verde,
 exit 0, sin tracebacks, a la primera corrida.** Transcripción
 completa: `docs/hermes-release-test-transcript.txt` (única
@@ -49,7 +52,7 @@ Ambigüedades del repo, declaradas y resueltas:
 | Pieza | Valor real |
 |---|---|
 | Release probada | Tag **`v0.23.0`** de `NousResearch/hermes-agent` |
-| Clon | `~/workspace/hermes-release-check/` — `git clone --branch v0.23.0 --depth 1 https://github.com/NousResearch/hermes-agent.git` (directorio NUEVO, fuera del árbol de GUILD; el checkout de La Asistenta no se usó como código, solo su venv de intérprete) |
+| Clon | `<local-checkout>` — `git clone --branch v0.23.0 --depth 1 https://github.com/NousResearch/hermes-agent.git` (directorio NUEVO, fuera del árbol de GUILD; el checkout de La Asistenta no se usó como código, solo su venv de intérprete) |
 | HEAD del clon | `2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` — idéntico al `target_commitish` de la release; `git describe --tags --exact-match` → `v0.23.0`; árbol limpio antes y después |
 | Versión según el propio Hermes (release) | `get_version_info()` → `VersionInfo(base_version='0.23.0', derived_version='0.23.0', distance=0, commit='2bd378ed…', source='git', dirty=False)`; `running_hermes_version()` → `'0.23.0'`; `hermes_cli.__release_date__ = "2026.9.24"` |
 | Versión según el propio Hermes (dev, contraste) | El checkout de La Asistenta da `base_version='unknown'`, `derived_version='git.ab094da'` — la diferencia que importaba: en la release la puerta de versión se evalúa contra un número REAL |
@@ -64,8 +67,8 @@ El **mismo ejercicio** de v0.5/v0.6, parametrizado solo por
 entorno (sin copiar ni parchear el script):
 
 ```bash
-cd ~/workspace/guild-plugin
-GUILD_HERMES_CHECKOUT=/home/hatch/workspace/hermes-release-check \
+cd <local-checkout>
+GUILD_HERMES_CHECKOUT=<local-checkout> \
 GUILD_HERMES_PYTHON=<venv PM de Hermes, Python 3.14.9> \
 .venv/bin/python scripts/demo_hermes_real.py
 ```
@@ -170,9 +173,9 @@ Cerrar este límite no convierte la prueba en más de lo que es:
 
 ```bash
 git clone --branch v0.23.0 --depth 1 \
-  https://github.com/NousResearch/hermes-agent.git ~/workspace/hermes-release-check
-cd ~/workspace/guild-plugin
-GUILD_HERMES_CHECKOUT=~/workspace/hermes-release-check \
+  https://github.com/NousResearch/hermes-agent.git <local-checkout>
+cd <local-checkout>
+GUILD_HERMES_CHECKOUT=<local-checkout> \
 GUILD_HERMES_PYTHON=<python del entorno Hermes> \
 .venv/bin/python scripts/demo_hermes_real.py   # esperado: 13/13, exit 0
 ```

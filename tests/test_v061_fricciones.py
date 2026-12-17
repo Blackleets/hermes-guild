@@ -32,6 +32,7 @@ from guild import matching  # noqa: E402
 from guild.client import GuildClient  # noqa: E402
 from guild.registry import GuildError, Registry  # noqa: E402
 from guild.server import make_server  # noqa: E402
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture()
@@ -178,8 +179,8 @@ def test_f1_skills_covered_http_roundtrip(http):
 def test_f2_close_frees_quota_author_only_idempotent(tmp_path):
     reg2 = Registry(tmp_path / "lim.db", limits={"max_open_posts": 2})
     try:
-        ana = reg2.create_profile("ana", "Ana", skills_offered=[])
-        otro = reg2.create_profile("otro", "Otro", skills_offered=[])
+        ana = make_profile(reg2, "ana", "Ana", skills_offered=[])
+        otro = make_profile(reg2, "otro", "Otro", skills_offered=[])
         p1 = reg2.create_post(ana["id"], "A", "tarea uno", [])
         reg2.create_post(ana["id"], "B", "tarea dos", [])
         with pytest.raises(GuildError):
@@ -303,7 +304,7 @@ def test_f3_reason_via_command(tmp_path, monkeypatch):
     commands.guild_command('join @lee "Lee" muse skills=python idiomas=es')
     regx = Registry(db_path())
     try:
-        marco = regx.create_profile("marco", "Marco", skills_offered=["baseten"])
+        marco = make_profile(regx, "marco", "Marco", skills_offered=["baseten"])
         lee_id = regx.get_profile_by_handle("lee")["id"]
         conn = regx.request_connection(marco["id"], lee_id, message="puedo")
     finally:
@@ -353,8 +354,10 @@ def test_f4_tampered_envelope_blocks_acceptance_local(reg):
                    (_flip_first_hex(guardada["enc_ciphertext"]), d["id"]))
     reg.db.commit()
     ver = reg.verify_delivery(d["id"])
-    assert ver["valid"] is True        # la firma autentica la referencia
-    assert ver["envelope_ok"] is False  # …pero el sobre ya no es ese
+    # v0.10: la firma v2 cubre el sobre COMPLETO — manipularlo
+    # invalida la firma misma, no solo la referencia.
+    assert ver["valid"] is False
+    assert ver["envelope_ok"] is False
     with pytest.raises(GuildError, match="envelope's fingerprint"):
         reg.decide_delivery(d["id"], accept=True, actor_id=lee.profile_id)
     assert reg.get_delivery(d["id"])["status"] == "proposed"
@@ -368,8 +371,8 @@ def test_f4_client_decrypt_on_accept_refuses_tampered(reg):
     reg.db.execute("UPDATE deliveries SET enc_ciphertext=? WHERE id=?",
                    (_flip_first_hex(guardada["enc_ciphertext"]), d["id"]))
     reg.db.commit()
-    with pytest.raises(GuildError, match="MAC"):
-        lee.decide_delivery(d["id"], accept=True)
+    with pytest.raises(GuildError, match="signature"):
+        lee.decide_delivery(d["id"], accept=True)  # v2: firma antes que MAC
     assert reg.get_delivery(d["id"])["status"] == "proposed"
 
 

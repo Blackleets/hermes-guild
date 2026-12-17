@@ -39,6 +39,7 @@ clave — el servidor, además, exige siempre la huella del sobre.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import time
 import urllib.error
@@ -76,23 +77,98 @@ class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_SameOriginRedirectHandler)
 
+MAX_RESPONSE_BYTES = 12_000_000   # one capped envelope + JSON, no more
+MAX_SSE_LINE = 65_536
+
+
+def _set_socket_timeout(resp, seconds):
+    """Best effort: shrink the live socket timeout to what is left of
+    the total deadline (urllib exposes no public knob after open)."""
+    fp = getattr(resp, "fp", None)
+    sock = getattr(getattr(fp, "raw", None), "_sock", None)
+    if sock is not None:
+        try:
+            sock.settimeout(max(0.05, seconds))
+        except OSError:
+            pass
+
+
+def _read_capped(resp, deadline, cap):
+    """Read a body under a TOTAL deadline and a byte cap. read1()
+    returns after one socket read, so a slow-drip registry (a byte
+    every 0.25 s, never tripping a per-read socket timeout) is cut
+    off when the deadline passes instead of holding the caller."""
+    chunks, total = [], 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GuildError("registry did not answer within the total "
+                             "request timeout", code="registry_timeout")
+        _set_socket_timeout(resp, remaining)
+        chunk = resp.read1(65_536) if hasattr(resp, "read1") \
+            else resp.read(65_536)
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > cap:
+            raise GuildError("registry response beyond the client "
+                             "size cap", code="response_too_large")
+        chunks.append(chunk)
+
+
+def _seg(value) -> str:
+    """One URL path segment, fully escaped (dots too: ".." must never
+    survive into a path, and ?/#/% cannot reshape the request)."""
+    return urllib.parse.quote(str(value), safe="").replace(".", "%2E")
+
+
+def _validate_base_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        raise GuildError(i18n.t("client.registry_url_https"),
+                         code="invalid_url", status=422)
+    host = (parts.hostname or "").lower()
+    if (parts.scheme not in ("http", "https") or not host
+            or parts.username or parts.password or parts.query
+            or parts.fragment or (port is not None and not 1 <= port <= 65535)):
+        raise GuildError(i18n.t("client.registry_url_https"),
+                         code="invalid_url", status=422)
+    if parts.scheme == "http":
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        if not loopback:
+            raise GuildError(i18n.t("client.registry_url_https"),
+                             code="invalid_url", status=422)
+    return url
+
 class GuildClient:
     def __init__(self, registry: Registry | None = None, base_url: str | None = None,
                  api_key: str | None = None, profile_id: str | None = None,
                  private_key: str | None = None, transport: str = "auto",
-                 enc_private_key: str | None = None):
+                 enc_private_key: str | None = None,
+                 key_pins: dict | None = None, timeout: float = 15):
         self.registry = registry
         self.base_url = (base_url or "").rstrip("/") or None
         if self.base_url:
-            _parts = urllib.parse.urlsplit(self.base_url)
-            if _parts.scheme != "https" and \
-                    (_parts.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
-                raise GuildError(i18n.t("client.registry_url_https"))
+            self.base_url = _validate_base_url(self.base_url)
+        # TOFU key pins {profile_id: [handle, public_key, enc_public_key]}:
+        # first verified sighting pins, a later swap refuses to encrypt.
+        # In-memory here; the embedding app persists `key_pins` with its
+        # own state and passes it back.
+        self.key_pins = {k: list(v) for k, v in (key_pins or {}).items()}
         self.api_key = api_key
         self.profile_id = profile_id
         self.private_key = private_key
         self.enc_private_key = enc_private_key
         self.transport = transport
+        # TOTAL per-request timeout (connect + every drip of the
+        # body). 15s for commands; the Hermes hooks pass a 2.5s
+        # budget so a slow registry can never hang a turn.
+        self.timeout = max(0.1, float(timeout))
         self._server_info = None
 
     # ------------------------------------------------------------- HTTP
@@ -102,15 +178,55 @@ class GuildClient:
         if self.api_key:
             req.add_header("Authorization", f"Bearer {self.api_key}")
         data = json.dumps(body).encode() if body is not None else None
+        deadline = time.monotonic() + self.timeout
         try:
-            with _OPENER.open(req, data=data, timeout=15) as resp:
-                return json.loads(resp.read().decode())
+            with _OPENER.open(req, data=data, timeout=self.timeout) as resp:
+                raw = _read_capped(resp, deadline, MAX_RESPONSE_BYTES)
         except urllib.error.HTTPError as exc:
             try:
-                detail = json.loads(exc.read().decode()).get("error", str(exc))
+                body = json.loads(_read_capped(
+                    exc, max(deadline, time.monotonic() + 0.2),
+                    65_536).decode())
+                if not isinstance(body, dict):
+                    raise ValueError("error body is not an object")
+                detail = str(body.get("error", str(exc)))[:500]
+                code = body.get("code") if isinstance(
+                    body.get("code"), str) else "http_error"
+            except GuildError:
+                detail, code = str(exc), "http_error"
             except Exception:
-                detail = str(exc)
-            raise GuildError(i18n.t("client.http_error", code=exc.code, detail=detail)) from exc
+                detail, code = str(exc), "http_error"
+            raise GuildError(i18n.t("client.http_error", code=exc.code, detail=detail),
+                             code=code, status=exc.code) from exc
+        except (TimeoutError, ConnectionError) as exc:
+            raise GuildError("registry did not answer within the total "
+                             "request timeout" if isinstance(exc, TimeoutError)
+                             else f"registry connection failed: {exc}",
+                             code="registry_timeout"
+                             if isinstance(exc, TimeoutError)
+                             else "registry_unreachable") from exc
+        except urllib.error.URLError as exc:
+            timed_out = isinstance(getattr(exc, "reason", None), TimeoutError)
+            raise GuildError("registry did not answer within the total "
+                             "request timeout" if timed_out
+                             else f"registry unreachable: {exc.reason}",
+                             code="registry_timeout" if timed_out
+                             else "registry_unreachable") from exc
+        try:
+            out = json.loads(raw.decode())
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise GuildError("registry answered invalid JSON",
+                             code="invalid_response") from exc
+        if not isinstance(out, (dict, list)):
+            raise GuildError("registry answered a JSON scalar, not an "
+                             "object or list", code="invalid_response")
+        return out
+
+    def _dict(self, out, what="response"):
+        if not isinstance(out, dict):
+            raise GuildError(f"registry {what} is not an object",
+                             code="invalid_response")
+        return out
 
     def _capabilities(self):
         """Capacidades del servidor (GET /v1/stats, cacheadas). Un
@@ -119,15 +235,22 @@ class GuildClient:
         if self._server_info is None:
             # Un fallo NO se cachea: un registro caído un segundo no
             # queda «pre-1.7» para siempre; el error sube tal cual.
-            self._server_info = self._http("GET", "/v1/stats") or {}
+            info = self._http("GET", "/v1/stats")
+            self._server_info = info if isinstance(info, dict) else {}
+        if not isinstance(self._server_info, dict):
+            self._server_info = {}
         caps = self._server_info.get("capabilities")
-        return set(caps) if isinstance(caps, list) else set()
+        # Hostile shapes (dicts, numbers, nested lists) are simply not
+        # capabilities: a clean empty set, never a TypeError.
+        return ({c for c in caps if isinstance(c, str) and len(c) <= 64}
+                if isinstance(caps, list) else set())
 
     def _require_capability(self, capability, what):
         if self.base_url and capability not in self._capabilities():
-            version = self._server_info.get("protocol_version") or "pre-1.7"
+            version = str((self._server_info or {}).get(
+                "protocol_version") or "pre-1.7")[:32]
             raise GuildError(i18n.t("client.marketplace", detail=(
-                f"unsupported_server: {what} needs protocol 1.7 "
+                f"unsupported_server: {what} needs a newer protocol "
                 f"({capability}); this registry speaks {version} and "
                 "would silently drop it — nothing was sent")))
 
@@ -139,28 +262,145 @@ class GuildClient:
     # ----------------------------------------------------------- protocolo
     def join(self, handle, display_name, platform, skills_offered=None, languages=None,
              timezone="", bio="", skills_wanted=None):
+        """Register with keys generated HERE (v0.10): only public keys
+        and a proof of possession leave this client; the private keys
+        live on this object for the caller to store locally and are
+        never in the registry's answer. A pre-1.8 registry is refused
+        before anything is sent — it would ignore the public keys and
+        generate private ones itself."""
+        ident = identity.new_client_identity(handle)
+        registration = ident["registration"]
         if self.base_url:
+            self._require_capability("client_identity",
+                                     "client-generated keys")
             prof = self._http("POST", "/v1/profiles", {
-                "handle": handle, "display_name": display_name, "platform": platform,
-                "skills_offered": skills_offered or [], "skills_wanted": skills_wanted or [],
-                "languages": languages or [], "timezone": timezone, "bio": bio})
+                "handle": ident["handle"], "display_name": display_name,
+                "platform": platform,
+                "skills_offered": skills_offered or [],
+                "skills_wanted": skills_wanted or [],
+                "languages": languages or [], "timezone": timezone,
+                "bio": bio, **registration})
         else:
             prof = self._need_local().create_profile(
-                handle, display_name, platform=platform, skills_offered=skills_offered,
-                skills_wanted=skills_wanted, languages=languages, timezone=timezone, bio=bio)
+                ident["handle"], display_name, platform=platform,
+                skills_offered=skills_offered, skills_wanted=skills_wanted,
+                languages=languages, timezone=timezone, bio=bio,
+                **registration)
+        prof = self._dict(prof, "join response")
+        if (prof.get("handle") != ident["handle"]
+                or not isinstance(prof.get("id"), str) or not prof["id"]
+                or prof.get("public_key") != registration["public_key"]
+                or prof.get("enc_public_key")
+                != registration["enc_public_key"]):
+            raise GuildError("registry did not store the client public "
+                             "keys it was sent", code="unsupported_server")
         self.profile_id = prof["id"]
-        if prof.get("api_key"):
-            self.api_key = prof["api_key"]
-        if prof.get("private_key"):
-            self.private_key = prof["private_key"]
-        if prof.get("enc_private_key"):
-            self.enc_private_key = prof["enc_private_key"]
+        self.api_key = prof.get("api_key") or self.api_key
+        self.private_key = ident["private_key"]
+        self.enc_private_key = ident["enc_private_key"]
         return prof
 
-    def me(self):
+    def rotate_identity(self):
+        """Legacy profile -> fresh client-generated keys (see registry).
+        New private keys stay on this object; store them."""
+        me = self.me()
+        ident = identity.new_client_identity(me["handle"])
         if self.base_url:
-            return self._http("GET", "/v1/profiles/me")
-        return self._need_local().get_profile(self.profile_id)
+            prof = self._http("POST", "/v1/profiles/me/identity",
+                              ident["registration"])
+        else:
+            prof = self._need_local().rotate_identity(
+                self.profile_id, **ident["registration"])
+        prof = self._dict(prof, "identity rotation response")
+        if (prof.get("id") != self.profile_id
+                or prof.get("handle") != me["handle"]
+                or prof.get("public_key")
+                != ident["registration"]["public_key"]
+                or prof.get("enc_public_key")
+                != ident["registration"]["enc_public_key"]):
+            raise GuildError("registry returned a different identity "
+                             "than the one rotated",
+                             code="identity_mismatch", status=403)
+        self.private_key = ident["private_key"]
+        self.enc_private_key = ident["enc_private_key"]
+        return prof
+
+    def rotate_api_key(self):
+        if self.base_url:
+            out = self._http("POST", "/v1/profiles/me/api-key/rotate", {})
+        else:
+            out = self._need_local().rotate_api_key(self.profile_id)
+        self.api_key = out["api_key"]
+        return out
+
+    def revoke_api_key(self):
+        if self.base_url:
+            out = self._http("POST", "/v1/profiles/me/api-key/revoke", {})
+        else:
+            out = self._need_local().revoke_api_key(self.profile_id)
+        self.api_key = None
+        return out
+
+    def _check_expected(self, prof, expected_id=None, expected_handle=None):
+        """The profile the registry RETURNED must be the profile that
+        was ASKED for (v0.10 final check, ALTA 1). Without this a
+        hostile registry answers a pinned connection with an
+        attacker's own valid proof under a different id/handle, the
+        pin is looked up by the returned id, and content is encrypted
+        to the attacker. Expected id/handle come from the connection
+        or the caller, never from the profile body."""
+        if not isinstance(prof, dict):
+            raise GuildError("registry profile is not an object",
+                             code="invalid_response")
+        if expected_id is not None and prof.get("id") != expected_id:
+            raise GuildError("registry returned a different profile id "
+                             "than the one expected: refusing",
+                             code="identity_mismatch", status=403)
+        if (expected_handle is not None
+                and prof.get("handle") != expected_handle):
+            raise GuildError("registry returned a different handle "
+                             "than the one expected: refusing",
+                             code="identity_mismatch", status=403)
+        return prof
+
+    def _verified_recipient(self, prof, expected_id=None,
+                            expected_handle=None):
+        """Encryption key, only if the returned profile IS the expected
+        one, the identity proof binds it to this handle and signing
+        key, and the TOFU pin (keyed by the EXPECTED id) agrees."""
+        if prof:
+            self._check_expected(prof, expected_id, expected_handle)
+        if not prof or not identity.verify_identity(
+                prof.get("handle"), prof.get("public_key"),
+                prof.get("enc_public_key"), prof.get("identity_proof")):
+            raise GuildError(
+                "recipient identity is legacy_unverified or its proof "
+                "does not bind handle and keys: refusing to encrypt",
+                code="invalid_identity", status=403)
+        pin = [prof["handle"], prof["public_key"], prof["enc_public_key"]]
+        pin_id = expected_id if expected_id is not None else prof["id"]
+        seen = self.key_pins.get(pin_id)
+        if seen is not None and list(seen) != pin:
+            raise GuildError("recipient keys changed since first "
+                             "sighting (TOFU pin): refusing to encrypt",
+                             code="key_pin_mismatch", status=403)
+        self.key_pins[pin_id] = pin
+        return prof["enc_public_key"]
+
+    def _author_public_key(self, prof, expected_id=None,
+                           expected_handle=None):
+        try:
+            self._verified_recipient(prof, expected_id, expected_handle)
+        except GuildError:
+            return None
+        return prof["public_key"]
+
+    def me(self):
+        prof = (self._http("GET", "/v1/profiles/me") if self.base_url
+                else self._need_local().get_profile(self.profile_id))
+        if prof and self.profile_id:
+            self._check_expected(prof, expected_id=self.profile_id)
+        return prof
 
     def heartbeat(self):
         if self.base_url:
@@ -315,29 +555,41 @@ class GuildClient:
             spec = marketplace.validate_spec(post["spec"])
         except marketplace.MarketplaceError as exc:
             raise GuildError(i18n.t("client.marketplace", detail=str(exc))) from exc
-        me = self.me()
+        # My OWN key, derived locally — never the registry's copy.
         if (marketplace.document_hash(spec) != post.get("spec_hash")
                 or not marketplace.verify_document(
-                    spec, me["public_key"], post.get("spec_signature") or "")):
+                    spec, identity.public_key_of(self.private_key),
+                    post.get("spec_signature") or "")):
             raise GuildError(i18n.t("client.marketplace", detail=(
                 "forbidden: the stored spec no longer matches its locked "
                 "hash/signature (tampered)")))
+        try:
+            author = self._profile_of(d["author_id"], conn)
+        except GuildError:
+            author = None  # swapped/unreadable author: invalid, decided
+        signature_ok = bool(
+            author and (d.get("signature_version") or 1) == 2
+            and Registry.delivery_signature_valid(
+                d, self._author_public_key(author, d["author_id"])))
         if d.get("encrypted") and not self.enc_private_key:
             # Sin MI clave no hay veredicto: el problema es del dueño,
             # no de la entrega, y devolverla sería mentir.
             raise GuildError(i18n.t("client.no_enc_private_key"))
-        try:
-            raw = self.decrypt_delivery(d)
-        except GuildError:
-            # Sobre firmado indescifrable (MAC/clave/contexto) o sin
-            # sobre: bundle inválido con veredicto acotado. Un trabajo
-            # objetivo jamás queda atascado sin decisión posible.
-            validation = marketplace.unreadable_bundle_validation(
-                spec, d.get("bundle_hash") or "")
-        else:
-            validation = marketplace.validate_bundle(
-                spec, raw, expected_bundle_hash=d.get("bundle_hash") or "",
-                expected_manifest_hash=d.get("manifest_hash") or "")
+        raw = None
+        if signature_ok:
+            try:
+                raw = self.decrypt_delivery(d)
+            except GuildError:
+                raw = None  # undecryptable signed envelope: invalid
+        # Blanked/forged/legacy signature is an invalid bundle too,
+        # decided BEFORE decryption: a registry-substituted envelope
+        # can never auto-accept, and the job never sticks.
+        validation = (marketplace.validate_bundle(
+            spec, raw, expected_bundle_hash=d.get("bundle_hash") or "",
+            expected_manifest_hash=d.get("manifest_hash") or "")
+            if raw is not None else
+            marketplace.unreadable_bundle_validation(
+                spec, d.get("bundle_hash") or ""))
         verdict = marketplace.build_verdict(
             spec, post["id"], delivery_id, d.get("bundle_hash") or "",
             d.get("manifest_hash") or "", validation)
@@ -346,7 +598,7 @@ class GuildClient:
             return {"delivery": d, "verdict": verdict,
                     "outcome": verdict["outcome"], "submitted": False}
         if self.base_url:
-            return self._http("POST", f"/v1/deliveries/{delivery_id}/verdict",
+            return self._http("POST", f"/v1/deliveries/{_seg(delivery_id)}/verdict",
                               {"verdict": verdict, "signature": signature})
         return self._need_local().submit_verdict(
             delivery_id, verdict, signature, actor_id=self.profile_id)
@@ -356,7 +608,7 @@ class GuildClient:
         applies anything itself."""
         self._require_capability("applied", "marking a delivery applied")
         if self.base_url:
-            return self._http("POST", f"/v1/deliveries/{delivery_id}/applied", {})
+            return self._http("POST", f"/v1/deliveries/{_seg(delivery_id)}/applied", {})
         return self._need_local().mark_applied(delivery_id,
                                                actor_id=self.profile_id)
 
@@ -367,7 +619,7 @@ class GuildClient:
         fuera); las necesidades con una entrega aceptada se resuelven
         solas en el registro al aceptarse la entrega."""
         if self.base_url:
-            return self._http("POST", f"/v1/posts/{post_id}/close",
+            return self._http("POST", f"/v1/posts/{_seg(post_id)}/close",
                               {"resolved": bool(resolved)})
         return self._need_local().close_post(
             post_id, author_id=self.profile_id,
@@ -387,7 +639,7 @@ class GuildClient:
 
     def matches_for(self, post_id, limit=3):
         if self.base_url:
-            return self._http("GET", f"/v1/posts/{post_id}/matches?limit={limit}")
+            return self._http("GET", f"/v1/posts/{_seg(post_id)}/matches?limit={max(1, min(int(limit or 3), 50))}")
         return matching.find_matches(self._need_local(), post_id, limit=limit)
 
     def connect(self, target_id, post_id=None, message="", contract=None):
@@ -406,7 +658,7 @@ class GuildClient:
         el motivo opcional que verá el solicitante en la conexión y
         en su evento; aprobar con motivo lo ignora."""
         if self.base_url:
-            conn = self._http("POST", f"/v1/connections/{connection_id}/decide",
+            conn = self._http("POST", f"/v1/connections/{_seg(connection_id)}/decide",
                               {"approve": approve, "reason": reason})
         else:
             conn = self._need_local().decide_connection(
@@ -422,7 +674,7 @@ class GuildClient:
                     registry=self.registry, setting=self.transport)
             except Exception as exc:  # el aviso es accesorio, no el flujo
                 conn["channel_notice"] = {"transport": "none", "delivered": False,
-                                           "detail": f"aviso falló: {exc}",
+                                           "detail": f"channel notice failed: {exc}",
                                            "fallback": False}
         return conn
 
@@ -447,9 +699,16 @@ class GuildClient:
         return self._need_local().set_availability(self.profile_id, availability)
 
     def get_connection(self, connection_id):
-        if self.base_url:
-            return self._http("GET", f"/v1/connections/{connection_id}")
-        return self._need_local().get_connection(connection_id)
+        conn = (self._http("GET", f"/v1/connections/{_seg(connection_id)}")
+                if self.base_url
+                else self._need_local().get_connection(connection_id))
+        if conn is not None:
+            conn = self._dict(conn, "connection")
+            if conn.get("id") != connection_id:
+                raise GuildError("registry returned a different "
+                                 "connection than the one expected",
+                                 code="identity_mismatch", status=403)
+        return conn
 
     def channel_open(self, connection_id) -> bool:
         conn = self.get_connection(connection_id)
@@ -457,7 +716,7 @@ class GuildClient:
 
     def sign_delivery(self, connection_id, title, summary="", payload_ref="",
                       skills_covered=None, bundle_hash="", manifest_hash="",
-                      base_manifest_hash="") -> dict:
+                      base_manifest_hash="", enc=None) -> dict:
         """Hash de contenido + firma Ed25519, calculados EN LOCAL con la
         clave privada del cliente. Sin clave privada no se firma.
         La declaración `skills_covered` (v0.6.1), si la hay, entra en
@@ -467,22 +726,36 @@ class GuildClient:
             raise GuildError(i18n.t("client.no_private_key"))
         content_hash = Registry.content_hash_of(
             connection_id, self.profile_id, title, summary, payload_ref,
-            skills_covered, bundle_hash, manifest_hash, base_manifest_hash)
+            skills_covered, bundle_hash, manifest_hash, base_manifest_hash,
+            enc=enc)
         return {"content_hash": content_hash,
                 "signature": identity.sign(self.private_key, content_hash)}
 
     def _profile_of(self, profile_id, conn=None):
-        """Perfil público de otro miembro (para su enc_public_key)."""
+        """Public profile of another member, CHECKED against the id
+        (and, when the connection names it, the handle) that was
+        asked for. A registry cannot redirect encryption or a
+        signature check by answering with somebody else."""
+        handle = None
+        if conn:
+            if conn.get("target_id") == profile_id:
+                handle = conn.get("target_handle")
+            elif conn.get("requester_id") == profile_id:
+                handle = conn.get("requester_handle")
+            else:
+                raise GuildError("profile is not a party to this "
+                                 "connection: refusing",
+                                 code="identity_mismatch", status=403)
         if self.base_url:
-            handle = None
-            if conn:
-                handle = (conn.get("target_handle")
-                          if conn.get("target_id") == profile_id
-                          else conn.get("requester_handle"))
             if not handle:
                 raise GuildError(i18n.t("client.owner_unresolved"))
-            return self._http("GET", f"/v1/profiles/{handle}")
-        return self._need_local().get_profile(profile_id)
+            prof = self._http("GET", f"/v1/profiles/{_seg(handle)}")
+        else:
+            prof = self._need_local().get_profile(profile_id)
+        if prof is None:
+            return None
+        return self._check_expected(prof, expected_id=profile_id,
+                                    expected_handle=handle)
 
     def deliver(self, connection_id, title, summary="", payload_ref="", payload=None,
                 skills_covered=None, bundle_hash="", manifest_hash="",
@@ -511,17 +784,27 @@ class GuildClient:
                 data = bytes(payload)
             else:
                 raise GuildError(i18n.t("client.payload_type"))
+            if not data:
+                raise GuildError("empty payload: there is no content to "
+                                 "encrypt (deliver metadata only, or "
+                                 "name a non-empty file)",
+                                 code="empty_payload", status=422)
             conn = self.get_connection(connection_id)
             if not conn:
                 raise GuildError(i18n.t("client.connection_not_found"))
+            if self.profile_id not in (conn.get("requester_id"),
+                                       conn.get("target_id")):
+                raise GuildError("this client is not a party to that "
+                                 "connection: refusing to encrypt",
+                                 code="identity_mismatch", status=403)
             owner_id = (conn["target_id"]
                         if conn["requester_id"] == self.profile_id
                         else conn["requester_id"])
             owner = self._profile_of(owner_id, conn)
-            enc_pub = (owner or {}).get("enc_public_key") or ""
-            if not enc_pub:
+            if not (owner or {}).get("enc_public_key"):
                 raise GuildError(i18n.t("client.owner_no_enc_key"))
-            aad = f"{connection_id}|{self.profile_id}".encode()
+            enc_pub = self._verified_recipient(owner, expected_id=owner_id)
+            aad = f"{_seg(connection_id)}|{self.profile_id}".encode()
             try:
                 enc = e2e.encrypt_for(enc_pub, data, aad=aad)
             except e2e.E2EError as exc:
@@ -530,9 +813,10 @@ class GuildClient:
                 bytes.fromhex(enc["ciphertext"])).hexdigest()
         firmado = self.sign_delivery(connection_id, title, summary, payload_ref,
                                      skills_covered, bundle_hash,
-                                     manifest_hash, base_manifest_hash)
+                                     manifest_hash, base_manifest_hash,
+                                     enc=enc)
         if self.base_url:
-            return self._http("POST", f"/v1/connections/{connection_id}/deliveries", {
+            return self._http("POST", f"/v1/connections/{_seg(connection_id)}/deliveries", {
                 "title": title, "summary": summary, "payload_ref": payload_ref,
                 **firmado, "enc": enc, "skills_covered": skills_covered,
                 "bundle_hash": bundle_hash, "manifest_hash": manifest_hash,
@@ -544,9 +828,16 @@ class GuildClient:
             base_manifest_hash=base_manifest_hash)
 
     def get_delivery(self, delivery_id):
-        if self.base_url:
-            return self._http("GET", f"/v1/deliveries/{delivery_id}")
-        return self._need_local().get_delivery(delivery_id)
+        d = (self._http("GET", f"/v1/deliveries/{_seg(delivery_id)}")
+             if self.base_url
+             else self._need_local().get_delivery(delivery_id))
+        if d is not None:
+            d = self._dict(d, "delivery")
+            if d.get("id") != delivery_id:
+                raise GuildError("registry returned a different "
+                                 "delivery than the one expected",
+                                 code="identity_mismatch", status=403)
+        return d
 
     def decrypt_delivery(self, delivery) -> bytes:
         """Descifra EN LOCAL el contenido de una entrega cifrada
@@ -572,7 +863,7 @@ class GuildClient:
 
     def verify_delivery(self, delivery_id):
         if self.base_url:
-            return self._http("GET", f"/v1/deliveries/{delivery_id}/verify")
+            return self._http("GET", f"/v1/deliveries/{_seg(delivery_id)}/verify")
         return self._need_local().verify_delivery(delivery_id)
 
     def decide_delivery(self, delivery_id, accept=True, notes=""):
@@ -584,12 +875,22 @@ class GuildClient:
         descifrar, el servidor exige que la huella del sobre
         almacenado coincida con la referencia firmada antes de
         aceptar: la integridad ya no depende de este paso."""
-        if accept and self.enc_private_key:
+        if accept:
             d = self.get_delivery(delivery_id)
-            if d and d.get("encrypted"):
-                self.decrypt_delivery(d)  # GuildError si el MAC no verifica
+            if d:
+                conn = self.get_connection(d["connection_id"])
+                author = self._profile_of(d["author_id"], conn) if conn else None
+                if not (author and (d.get("signature_version") or 1) == 2
+                        and Registry.delivery_signature_valid(
+                            d, self._author_public_key(author, d["author_id"]))):
+                    raise GuildError(
+                        "delivery signature is missing, legacy or "
+                        "invalid: returnable, never acceptable",
+                        code="invalid_signature", status=403)
+                if self.enc_private_key and d.get("encrypted"):
+                    self.decrypt_delivery(d)  # MAC check before deciding
         if self.base_url:
-            return self._http("POST", f"/v1/deliveries/{delivery_id}/decide",
+            return self._http("POST", f"/v1/deliveries/{_seg(delivery_id)}/decide",
                               {"accept": accept, "notes": notes})
         return self._need_local().decide_delivery(
             delivery_id, accept, notes, actor_id=self.profile_id)
@@ -611,6 +912,19 @@ class GuildClient:
         if self.base_url:
             return self._http("POST", "/v1/reports", {"reported_id": reported_id, "reason": reason})
         return self._need_local().report(self.profile_id, reported_id, reason)
+
+    def unblock(self, blocked_id):
+        if self.base_url:
+            return self._http("POST", "/v1/blocks/remove",
+                              {"blocked_id": blocked_id})
+        return self._need_local().unblock(self.profile_id, blocked_id)
+
+    def withdraw_report(self, reported_id):
+        if self.base_url:
+            return self._http("POST", "/v1/reports/withdraw",
+                              {"reported_id": reported_id})
+        return self._need_local().withdraw_report(self.profile_id,
+                                                  reported_id)
 
     def pause(self, paused=True):
         if self.base_url:
@@ -664,11 +978,13 @@ class GuildClient:
             if not h:
                 return None
             try:
-                return self._http("GET", f"/v1/profiles/{h}")
+                prof = self._http("GET", f"/v1/profiles/{_seg(h)}")
             except GuildError as exc:
-                if " 404" in str(exc):
+                if exc.status == 404 or " 404" in str(exc):
                     return None
                 raise
+            return (self._check_expected(prof, expected_handle=h)
+                    if prof else None)
         return self._need_local().get_profile_by_handle(handle)
 
     def get_post(self, post_id):
@@ -687,11 +1003,18 @@ class GuildClient:
                     "no GET /v1/posts/:id; the post is not on the open "
                     "board, so closed/resolved posts cannot be read")))
             try:
-                return self._http("GET", f"/v1/posts/{post_id}")
+                post = self._http("GET", f"/v1/posts/{_seg(post_id)}")
             except GuildError as exc:
-                if " 404" in str(exc):
+                if exc.status == 404 or " 404" in str(exc):
                     return None
                 raise
+            if post is not None:
+                post = self._dict(post, "post")
+                if post.get("id") != post_id:
+                    raise GuildError("registry returned a different "
+                                     "post than the one expected",
+                                     code="identity_mismatch", status=403)
+            return post
         return self._need_local().get_post(post_id)
 
     def profile_of(self, profile_id, conn=None):
@@ -725,7 +1048,7 @@ class GuildClient:
         avisando). `deliver()` sigue siendo la vía cómoda que firma
         siempre con la clave del cliente."""
         if self.base_url:
-            return self._http("POST", f"/v1/connections/{connection_id}/deliveries", {
+            return self._http("POST", f"/v1/connections/{_seg(connection_id)}/deliveries", {
                 "title": title, "summary": summary, "payload_ref": payload_ref,
                 "content_hash": content_hash, "signature": signature,
                 "enc": enc, "skills_covered": skills_covered})
@@ -775,6 +1098,7 @@ class GuildClient:
         cursor = int(after or 0)
         seen_pairs = set(reg.match_pairs(pid))
         started = time.monotonic()
+        pairs_at, pairs_cursor = started, cursor
         emitted = 0
 
         def _agotado():
@@ -786,9 +1110,13 @@ class GuildClient:
             page = reg.events_for(pid, after=cursor)
             cursor = page["next_cursor"]
             batch = list(page["events"])
-            # Diff de matches: pares top que no estaban al sembrar ni
-            # en ticks anteriores → match_new (una sola vez por par).
-            current = reg.match_pairs(pid)
+            # Matches are recomputed when the event cursor moved (any
+            # write) or every 10 s, never on every poll tick.
+            if cursor == pairs_cursor and time.monotonic() - pairs_at < 10:
+                current = {}
+            else:
+                current = reg.match_pairs(pid)
+                pairs_at, pairs_cursor = time.monotonic(), cursor
             for (post_id, candidate_id), score in current.items():
                 if (post_id, candidate_id) in seen_pairs:
                     continue
@@ -838,8 +1166,38 @@ class GuildClient:
                 req.add_header("Accept", "text/event-stream")
                 if self.api_key:
                     req.add_header("Authorization", f"Bearer {self.api_key}")
-                with _OPENER.open(req, timeout=10) as resp:
-                    for raw in resp:
+                # Socket timeout is what is LEFT of the watch budget
+                # (never a fixed 10 s past it), and lines are built
+                # from read1() chunks checked against the deadline:
+                # a drip without newlines cannot hold the watch.
+                open_timeout = 10.0
+                if timeout is not None:
+                    open_timeout = max(0.1, min(
+                        10.0, timeout - (time.monotonic() - started)))
+                with _OPENER.open(req, timeout=open_timeout) as resp:
+                    buf = b""
+                    while True:
+                        while b"\n" not in buf:
+                            if _agotado():
+                                return
+                            if len(buf) > MAX_SSE_LINE:
+                                buf = None
+                                break
+                            if timeout is not None:
+                                _set_socket_timeout(resp, max(0.05, min(
+                                    10.0, timeout
+                                    - (time.monotonic() - started))))
+                            chunk = resp.read1(8192) if hasattr(resp, "read1") \
+                                else resp.read(8192)
+                            if not chunk:
+                                buf = None
+                                break
+                            buf += chunk
+                        if buf is None:
+                            break  # closed, or a line beyond the cap
+                        raw, buf = buf.split(b"\n", 1)
+                        if len(raw) > MAX_SSE_LINE:
+                            break
                         if _agotado():
                             return
                         line = raw.decode("utf-8", "replace").strip()

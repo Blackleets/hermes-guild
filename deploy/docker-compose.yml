@@ -9,7 +9,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: guild-registry:0.6.1
+    image: guild-registry:0.10.0
     container_name: guild-registry
     restart: unless-stopped
     environment:

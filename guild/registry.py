@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS profiles(
   skills_offered TEXT NOT NULL DEFAULT '[]', skills_wanted TEXT NOT NULL DEFAULT '[]',
   languages TEXT NOT NULL DEFAULT '[]', timezone TEXT DEFAULT '',
   api_key_hash TEXT NOT NULL, public_key TEXT DEFAULT '',
-  enc_public_key TEXT DEFAULT '',
+  enc_public_key TEXT DEFAULT '', identity_proof TEXT NOT NULL DEFAULT '',
   reputation_score REAL NOT NULL DEFAULT 0, ratings_count INTEGER NOT NULL DEFAULT 0,
   paused INTEGER NOT NULL DEFAULT 0, suspended INTEGER NOT NULL DEFAULT 0,
   availability TEXT NOT NULL DEFAULT 'available',
@@ -168,6 +168,8 @@ CREATE TABLE IF NOT EXISTS deliveries(
   bundle_hash TEXT NOT NULL DEFAULT '', manifest_hash TEXT NOT NULL DEFAULT '',
   base_manifest_hash TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'proposed',
+  signature_version INTEGER NOT NULL DEFAULT 1,
+  verified_skills_snapshot TEXT NOT NULL DEFAULT '',
   applied INTEGER NOT NULL DEFAULT 0, owner_notes TEXT DEFAULT '',
   created_at REAL NOT NULL, decided_at REAL);
 CREATE TABLE IF NOT EXISTS verdicts(
@@ -221,6 +223,12 @@ _MIGRATIONS = [
     ("deliveries", "bundle_hash", "TEXT NOT NULL DEFAULT ''"),
     ("deliveries", "manifest_hash", "TEXT NOT NULL DEFAULT ''"),
     ("deliveries", "base_manifest_hash", "TEXT NOT NULL DEFAULT ''"),
+    # v0.10: client-generated identity proof; delivery signature
+    # version (1 = legacy newline form, read-only) and the verified
+    # skills frozen at acceptance.
+    ("profiles", "identity_proof", "TEXT NOT NULL DEFAULT ''"),
+    ("deliveries", "signature_version", "INTEGER NOT NULL DEFAULT 1"),
+    ("deliveries", "verified_skills_snapshot", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 # Presencia derivada del heartbeat (v0.4): umbrales en segundos.
@@ -248,9 +256,27 @@ DEFAULT_LIMITS = {
 # no un ensayo. 280 caracteres, como un mensaje breve.
 REJECTION_REASON_MAX = 280
 
-PROTOCOL_VERSION = "1.7"
+# Protocol 1.8 (v0.10): client-generated keys only (public keys +
+# proof of possession), canonical delivery signature v2 binding the
+# whole envelope, mandatory signatures on new deliveries. A 1.7
+# registry must never receive a 1.8 registration (it would ignore the
+# public keys and generate private ones), so clients gate on
+# "client_identity" before joining.
+PROTOCOL_VERSION = "1.8"
 CAPABILITIES = ("locked_spec", "get_post", "verdict", "applied",
-                "encrypted_deliveries", "sse_events")
+                "encrypted_deliveries", "sse_events", "client_identity",
+                "delivery_signature_v2", "api_key_rotation")
+# "me" would shadow /v1/profiles/me; the rest impersonate the
+# operator. Peer CLI words (remove/list) stay legal: transport passes
+# handles after "--", tested.
+RESERVED_HANDLES = {"me", "admin", "system", "guild", "registry",
+                    "support", "root"}
+MAX_DELIVERIES_PER_CONNECTION = 20
+MAX_DELIVERIES_PER_DAY = 50
+MAX_REPORTS_PER_DAY = 10
+REPORT_WINDOW_S = 90 * 86400
+PAGE_DEFAULT = 200
+PAGE_MAX = 500
 # Topes de entrega (v0.9): el cuerpo HTTP ya tiene tope, pero el
 # registro no se fía de la capa que lo llama.
 TITLE_MAX = 200
@@ -285,11 +311,39 @@ def _now() -> float:
 
 
 class GuildError(Exception):
-    pass
+    """Registry error with a stable machine code and HTTP status.
+
+    The message is for humans (and may quote user text); the status
+    NEVER comes from it — a handle called "ya existe" is a 422, not a
+    409 chosen by the attacker's own words."""
+
+    def __init__(self, message, code="guild_error", status=None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
 def _invalid(detail):
-    return GuildError(i18n.t("registry.invalid", detail=detail))
+    return GuildError(i18n.t("registry.invalid", detail=detail),
+                      code="invalid", status=422)
+
+
+def _page(limit, offset=0):
+    try:
+        limit = PAGE_DEFAULT if limit is None else int(limit)
+        offset = int(offset or 0)
+    except (TypeError, ValueError):
+        raise _invalid("limit/offset must be integers")
+    return max(1, min(limit, PAGE_MAX)), max(0, offset)
+
+
+def _no_credentials(*texts):
+    for text in texts:
+        rule = marketplace.credential_shape(text or "")
+        if rule:
+            raise _invalid(
+                f"public text carries a credential shape ({rule}); the "
+                "registry stores it in clear — never post secrets")
 
 
 def _text(value, label, cap, *, required=False):
@@ -298,6 +352,14 @@ def _text(value, label, cap, *, required=False):
     nunca un error de SQLite ni un hilo caído."""
     if (not isinstance(value, str) or len(value) > cap
             or any(0xD800 <= ord(c) <= 0xDFFF for c in value)
+            # No terminal controls in stored text (ANSI escapes, C0/C1,
+            # bidi overrides): public text is printed by commands and
+            # must not repaint a terminal or forge lines. Plain
+            # newline/tab stay; display surfaces flatten them.
+            or any((ord(c) < 32 and c not in "\n\t")
+                   or 0x7F <= ord(c) <= 0x9F
+                   or 0x202A <= ord(c) <= 0x202E
+                   or 0x2066 <= ord(c) <= 0x2069 for c in value)
             or (required and not value.strip())):
         raise _invalid(f"{label} must be text of at most {cap} characters"
                        + (" and not empty" if required else ""))
@@ -320,6 +382,15 @@ class Registry:
     def __init__(self, db_file: str | Path, limits: dict | None = None,
                  registry_key_file: str | Path | None = None):
         self.db_file = Path(db_file)
+        if os.name == "posix" and str(db_file) != ":memory:":
+            # The DB holds API key hashes, envelopes and metadata:
+            # 0600 from birth, tightened if it already existed lax.
+            if not self.db_file.exists():
+                self.db_file.parent.mkdir(parents=True, exist_ok=True)
+                os.close(os.open(self.db_file,
+                                 os.O_WRONLY | os.O_CREAT, 0o600))
+            os.chmod(self.db_file, 0o600)
+        self._identity_cache = {}
         # Una conexión SQLite POR HILO (v0.9): el servidor HTTP es
         # multihilo y una conexión compartida entre hilos da «bad
         # parameter or other API misuse» y transacciones entrelazadas.
@@ -399,6 +470,18 @@ class Registry:
             " VALUES(?,?,?,?,?)", (_id(), profile_id, kind, detail, _now()))
 
     def _migrate(self):
+        # One migrator at a time: concurrent first opens of an old DB
+        # must not race the same ALTER TABLE.
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self._migrate_locked()
+        except Exception:
+            self.db.rollback()
+            raise
+        self.db.commit()
+
+    def _migrate_locked(self):
         for table, col, ddl in _MIGRATIONS:
             cols = [r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")]
             if col not in cols:
@@ -420,21 +503,52 @@ class Registry:
                 "CREATE UNIQUE INDEX IF NOT EXISTS ratings_unique_per_connection"
                 " ON ratings(connection_id, rater_id, ratee_id)"
                 " WHERE connection_id IS NOT NULL")
+        # One signing key and one encryption key per profile, in the
+        # schema and not only in a check a race can slip past. A
+        # legacy base that ALREADY holds duplicates keeps its data
+        # (no index, exactly like ratings); create/rotate still
+        # refuse any new duplicate inside the write transaction.
+        for col in ("public_key", "enc_public_key"):
+            dup = self.db.execute(
+                f"SELECT 1 FROM profiles WHERE {col} <> ''"
+                f" GROUP BY {col} HAVING COUNT(*) > 1 LIMIT 1").fetchone()
+            if dup is None:
+                self.db.execute(
+                    f"CREATE UNIQUE INDEX IF NOT EXISTS profiles_{col}_unique"
+                    f" ON profiles({col}) WHERE {col} <> ''")
+        # v0.10: freeze verified skills of already-accepted deliveries
+        # as they stand at migration (own-post deliveries credit
+        # nothing). From here on a later profile edit cannot rewrite
+        # history; new acceptances snapshot at decision time.
+        for r in self.db.execute(
+                "SELECT d.id, d.author_id, d.skills_covered, c.post_id,"
+                " c.requester_id, c.target_id FROM deliveries d"
+                " LEFT JOIN connections c ON c.id=d.connection_id"
+                " WHERE d.status='accepted'"
+                " AND d.verified_skills_snapshot=''").fetchall():
+            self.db.execute(
+                "UPDATE deliveries SET verified_skills_snapshot=? WHERE id=?",
+                (json.dumps(self._skills_snapshot_for(
+                    r["author_id"], r["post_id"], r["skills_covered"],
+                    (r["requester_id"], r["target_id"]))), r["id"]))
 
     # Errores v0.9 con código estable para el mapa HTTP (server.py):
     # «forbidden/prohibido» 403, «conflict/conflicto» 409, resto 422
     # cuando el detalle trae un código invalid_*/stuck_*.
     @staticmethod
     def _forbidden(detail):
-        return GuildError(i18n.t("registry.forbidden", detail=detail))
+        return GuildError(i18n.t("registry.forbidden", detail=detail),
+                          code="forbidden", status=403)
 
     @staticmethod
     def _invalid(detail):
-        return GuildError(i18n.t("registry.invalid", detail=detail))
+        return GuildError(i18n.t("registry.invalid", detail=detail),
+                          code="invalid", status=422)
 
     @staticmethod
     def _conflict(detail):
-        return GuildError(i18n.t("registry.conflict", detail=detail))
+        return GuildError(i18n.t("registry.conflict", detail=detail),
+                          code="conflict", status=409)
 
     def close(self):
         with self._connections_lock:
@@ -576,8 +690,67 @@ class Registry:
         return {(m["post_id"], m["profile_id"]): m["score"] for m in found}
 
     # ------------------------------------------------------------- perfiles
+    def _expire_suspensions(self):
+        """A report suspension lasts while its 90-day window holds:
+        once the distinct reporters age out it lifts on the next
+        read, instead of the flag outliving its evidence until
+        somebody reports again. Never inside a write transaction
+        (that caller owns commit/rollback)."""
+        if self.db.in_transaction:
+            return
+        self.db.execute(
+            "UPDATE profiles SET suspended=0 WHERE suspended=1 AND"
+            " (SELECT COUNT(DISTINCT reporter_id) FROM reports"
+            "  WHERE reported_id=profiles.id AND created_at>=?) < ?",
+            (_now() - REPORT_WINDOW_S,
+             self.limits["report_suspension_threshold"]))
+        self.db.commit()  # never leave the read holding a transaction
+
+    def _identity_ok(self, handle, public_key, enc_public_key, proof) -> bool:
+        key = (handle, public_key, enc_public_key, proof)
+        if key not in self._identity_cache:
+            if len(self._identity_cache) > 2000:
+                self._identity_cache.clear()
+            self._identity_cache[key] = identity.verify_identity(
+                handle, public_key, enc_public_key, proof)
+        return self._identity_cache[key]
+
+    def _skills_snapshot_for(self, author_id, post_id, covered, parties=()):
+        """Skills an acceptance credits, computed ONCE: never the post
+        owner's own post, never a third party, declared coverage or
+        the required/offered intersection as it stands right now."""
+        if not post_id or (parties and author_id not in parties):
+            return []
+        row = self.db.execute(
+            "SELECT author_id, required_skills FROM posts WHERE id=?",
+            (post_id,)).fetchone()
+        if row is None or row["author_id"] == author_id:
+            return []
+        required = {canonical(t) for t in json.loads(row["required_skills"])}
+        if isinstance(covered, str):
+            try:
+                covered = json.loads(covered or "[]")
+            except ValueError:
+                covered = []
+        declared = {canonical(t) for t in (covered or [])}
+        if declared:
+            return sorted(declared & required)
+        prof = self.db.execute(
+            "SELECT skills_offered FROM profiles WHERE id=?",
+            (author_id,)).fetchone()
+        offered = ({canonical(t) for t in json.loads(prof["skills_offered"])}
+                   if prof else set())
+        return sorted(required & offered)
+
     def create_profile(self, handle, display_name, platform="other", skills_offered=None,
-                       skills_wanted=None, languages=None, timezone="", bio=""):
+                       skills_wanted=None, languages=None, timezone="", bio="",
+                       public_key="", enc_public_key="", identity_proof=""):
+        """Register a CLIENT-generated identity (v0.10, protocol 1.8).
+
+        The registry receives public keys and a proof of possession
+        binding handle + both keys (guild/identity.py) — it never
+        generates, sees or returns a private key. Without a valid
+        proof there is no profile."""
         handle = _text(handle, "handle", 64).strip().lstrip("@").lower()
         display_name = _text(display_name, "display_name", 200, required=True)
         platform = _text(platform, "platform", 50)
@@ -587,44 +760,138 @@ class Registry:
         skills_wanted = _text_list(skills_wanted, "skills_wanted")
         languages = _text_list(languages, "languages", 20, 35)
         if not handle:
-            raise GuildError(i18n.t("registry.handle_empty"))
-        if not HANDLE_RE.match(handle):
+            raise GuildError(i18n.t("registry.handle_empty"),
+                             code="invalid_handle", status=422)
+        if not HANDLE_RE.match(handle) or handle in RESERVED_HANDLES:
             raise GuildError(
                 f"invalid handle @{handle}: use only lowercase letters, "
-                "digits, '-' or '_' (^[a-z0-9_-]+$) — the same grammar "
-                "as `hermes peer` names, because handles flow into "
-                "peer addressing")
-        if self.get_profile_by_handle(handle):
-            raise GuildError(i18n.t("registry.handle_exists", handle=handle))
+                "digits, '-' or '_' (^[a-z0-9_-]+$), not a reserved word "
+                "— the same grammar as `hermes peer` names, because "
+                "handles flow into peer addressing",
+                code="invalid_handle", status=422)
+        public_key = _text(public_key or "", "public_key", 64).lower()
+        enc_public_key = _text(enc_public_key or "", "enc_public_key",
+                               64).lower()
+        identity_proof = _text(identity_proof or "", "identity_proof",
+                               256).lower()
+        if not identity.verify_identity(handle, public_key, enc_public_key,
+                                        identity_proof):
+            raise _invalid(
+                "invalid_identity: registration needs client-generated "
+                "public keys and a proof of possession binding the "
+                "handle and both keys; the registry never generates or "
+                "receives private keys")
+        _no_credentials(display_name, bio)
         api_key = identity.generate_api_key()
-        kp = identity.generate_keypair()
-        enc_kp = identity.generate_enc_keypair()
         pid = _id()
         now = _now()
+        # Check-and-insert inside ONE write transaction, backed by
+        # unique indexes: four threads racing the same signing key
+        # used to create three profiles with it.
         try:
-            self.db.execute(
-                "INSERT INTO profiles(id,handle,display_name,platform,bio,skills_offered,"
-                "skills_wanted,languages,timezone,api_key_hash,public_key,enc_public_key,"
-                "created_at,last_seen)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, handle, display_name, platform, bio,
-                 json.dumps(normalize_all(skills_offered)), json.dumps(normalize_all(skills_wanted)),
-                 json.dumps([x.lower() for x in languages]),
-                 timezone, identity.hash_api_key(api_key), kp["public_key"],
-                 enc_kp["public_key"], now, now))
-            self.db.commit()
-        except sqlite3.IntegrityError as exc:  # handle ganado en paralelo
-            self.db.rollback()
-            raise GuildError(i18n.t("registry.handle_exists",
-                                    handle=handle)) from exc
-        self.log_event(pid, "profile_created", f"@{handle} ({platform})")
+            with self._write_tx():
+                for col, value, what in (
+                        ("public_key", public_key, "signing"),
+                        ("enc_public_key", enc_public_key, "encryption")):
+                    if self.db.execute(
+                            f"SELECT 1 FROM profiles WHERE {col}=?",
+                            (value,)).fetchone():
+                        raise self._conflict(
+                            f"that {what} key already belongs to "
+                            "another handle")
+                if self.db.execute("SELECT 1 FROM profiles WHERE handle=?",
+                                   (handle,)).fetchone():
+                    raise GuildError(
+                        i18n.t("registry.handle_exists", handle=handle),
+                        code="handle_exists", status=409)
+                self.db.execute(
+                    "INSERT INTO profiles(id,handle,display_name,platform,bio,skills_offered,"
+                    "skills_wanted,languages,timezone,api_key_hash,public_key,enc_public_key,"
+                    "identity_proof,created_at,last_seen)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (pid, handle, display_name, platform, bio,
+                     json.dumps(normalize_all(skills_offered)), json.dumps(normalize_all(skills_wanted)),
+                     json.dumps([x.lower() for x in languages]),
+                     timezone, identity.hash_api_key(api_key), public_key,
+                     enc_public_key, identity_proof, now, now))
+                self._event(pid, "profile_created", f"@{handle} ({platform})")
+        except sqlite3.IntegrityError as exc:  # unique index, last word
+            raise self._conflict(
+                "that handle or key already belongs to another profile"
+            ) from exc
         prof = self.get_profile(pid)
         prof["api_key"] = api_key  # solo se devuelve UNA vez, al crear
-        prof["private_key"] = kp["private_key"]
-        # La privada de cifrado X25519 también viaja UNA sola vez, al
-        # crear: vive en el cliente, que cifra/descifra en local.
-        prof["enc_private_key"] = enc_kp["private_key"]
         return prof
+
+    def rotate_identity(self, pid, public_key="", enc_public_key="",
+                        identity_proof=""):
+        """Replace a LEGACY identity with a client-generated one.
+
+        Pre-v0.10 profiles had their private keys generated by the
+        registry of the day; they are quarantined (no new trust-bearing
+        actions) until the owner, authenticated by API key, registers
+        fresh client keys with proof. History is not re-signed: old
+        specs/deliveries signed with the legacy key will not verify
+        against the new one, which is exactly the honest state."""
+        prof = self.get_profile(pid)
+        if not prof:
+            raise GuildError(i18n.t("registry.profile_missing"),
+                             code="not_found", status=404)
+        if prof["identity_status"] == "client_generated":
+            raise self._conflict(
+                "identity is already client-generated; key rotation for "
+                "live identities needs a re-signing protocol, not a swap")
+        public_key = _text(public_key or "", "public_key", 64).lower()
+        enc_public_key = _text(enc_public_key or "", "enc_public_key",
+                               64).lower()
+        identity_proof = _text(identity_proof or "", "identity_proof",
+                               256).lower()
+        if not identity.verify_identity(prof["handle"], public_key,
+                                        enc_public_key, identity_proof):
+            raise _invalid("invalid_identity: proof does not bind this "
+                           "handle and both public keys")
+        with self._write_tx():
+            for col, value, what in (
+                    ("public_key", public_key, "signing"),
+                    ("enc_public_key", enc_public_key, "encryption")):
+                if self.db.execute(
+                        f"SELECT 1 FROM profiles WHERE {col}=? AND id<>?",
+                        (value, pid)).fetchone():
+                    raise self._conflict(
+                        f"that {what} key already belongs to another "
+                        "handle: rotation cannot take it")
+            self.db.execute(
+                "UPDATE profiles SET public_key=?, enc_public_key=?,"
+                " identity_proof=? WHERE id=?",
+                (public_key, enc_public_key, identity_proof, pid))
+            self._event(pid, "identity_rotated",
+                        "legacy registry-generated identity replaced by "
+                        "client-generated keys")
+        return self.get_profile(pid)
+
+    def rotate_api_key(self, pid):
+        """New API key, old one dead the moment this returns."""
+        if not self.get_profile(pid):
+            raise GuildError(i18n.t("registry.profile_missing"),
+                             code="not_found", status=404)
+        api_key = identity.generate_api_key()
+        with self._write_tx():
+            self.db.execute("UPDATE profiles SET api_key_hash=? WHERE id=?",
+                            (identity.hash_api_key(api_key), pid))
+            self._event(pid, "api_key_rotated", "")
+        return {"api_key": api_key}
+
+    def revoke_api_key(self, pid):
+        """No API key authenticates this profile until a new one is
+        issued out of band by the operator (rotate needs auth)."""
+        with self._write_tx():
+            cur = self.db.execute(
+                "UPDATE profiles SET api_key_hash='' WHERE id=?", (pid,))
+            if not cur.rowcount:
+                raise GuildError(i18n.t("registry.profile_missing"),
+                                 code="not_found", status=404)
+            self._event(pid, "api_key_revoked", "")
+        return {"ok": True}
 
     def reputation_detail(self, pid) -> dict:
         """Reputación dimensional: media global + desglose útil/claro/a
@@ -658,26 +925,15 @@ class Registry:
 
         Nada de auto-declaración: sin entrega aceptada, no hay
         verificada. Se devuelven en su forma canónica."""
-        rows = self.db.execute(
-            "SELECT d.skills_covered AS covered, p.required_skills AS required,"
-            " pr.skills_offered AS offered FROM deliveries d"
-            " JOIN connections c ON c.id = d.connection_id"
-            " JOIN posts p ON p.id = c.post_id"
-            " JOIN profiles pr ON pr.id = d.author_id"
-            " WHERE d.author_id=? AND d.status='accepted'", (pid,))
         out = set()
-        for r in rows:
-            required = {canonical(t) for t in json.loads(r["required"])}
+        for r in self.db.execute(
+                "SELECT verified_skills_snapshot FROM deliveries"
+                " WHERE author_id=? AND status='accepted'", (pid,)):
             try:
-                declared = {canonical(t)
-                            for t in json.loads(r["covered"] or "[]")}
+                out |= {canonical(t) for t in json.loads(
+                    r["verified_skills_snapshot"] or "[]")}
             except ValueError:
-                declared = set()
-            if declared:
-                out |= declared & required
-            else:
-                offered = {canonical(t) for t in json.loads(r["offered"])}
-                out |= required & offered
+                continue
         return sorted(out)
 
     def collaborations_count(self, pid) -> int:
@@ -698,12 +954,20 @@ class Registry:
         for k in ("skills_offered", "skills_wanted", "languages"):
             p[k] = json.loads(p[k])
         p.pop("api_key_hash", None)
+        # Privacy (v0.10): exact last_seen and inbox read marks are the
+        # owner's business; the public dict carries derived presence.
+        p.pop("inbox_seen_at", None)
+        p["identity_status"] = (
+            "client_generated" if self._identity_ok(
+                p["handle"], p.get("public_key") or "",
+                p.get("enc_public_key") or "",
+                p.get("identity_proof") or "") else "legacy_unverified")
         p["paused"] = bool(p["paused"])
         p["suspended"] = bool(p.get("suspended") or 0)
         # Presencia y disponibilidad (v0.4): la presencia se DERIVA del
         # último heartbeat en el momento de leer; la disponibilidad es
         # declarada (available|busy) salvo en pausa, que manda.
-        p["presence"] = presence_of(p.get("last_seen") or 0)
+        p["presence"] = presence_of(p.pop("last_seen", 0) or 0)
         p["availability"] = "paused" if p["paused"] else (p.get("availability") or "available")
         p["reputation_detail"] = self.reputation_detail(p["id"])
         p["verified_skills"] = self.verified_skills(p["id"])
@@ -739,17 +1003,35 @@ class Registry:
 
     @staticmethod
     def _write_key_file(path: Path, kp: dict):
-        """Escribe la privada en hex creando el fichero con 0600
-        desde el primer byte (os.open con modo, sin ventana de
-        permisos laxos); si ya existía, se reaplica 0600."""
+        """Atomic 0600 write (guild/paths.py): never follows a symlink
+        at the target, never leaves a truncated key."""
+        from .paths import write_secret_file
+        if not write_secret_file(path, kp["private_key"] + "\n"):
+            raise GuildError("could not write the registry key file "
+                             "with safe permissions", code="key_file")
+
+    @staticmethod
+    def _create_key_file_exclusive(path: Path, kp: dict) -> bool:
+        """First writer wins, whole file or nothing (v0.10): the key is
+        written to a private temp file and hard-linked into place, so
+        two registries racing first use cannot end up with different
+        keys or read a half-written one. False = someone else won."""
+        import secrets as _secrets
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        tmp = path.parent / f".{path.name}.{_secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(fd, (kp["private_key"] + "\n").encode())
+            os.fsync(fd)
         finally:
             os.close(fd)
-        if os.name == "posix":
-            os.chmod(path, 0o600)
+        try:
+            os.link(tmp, path)
+            return True
+        except FileExistsError:
+            return False
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @staticmethod
     def _read_key_file(path: Path, *, explicit: bool) -> dict:
@@ -800,24 +1082,28 @@ class Registry:
             if legacy is not None:
                 self._drop_legacy_keypair()
                 self.log_event(None, "registry_key_migrated",
-                               "retirada de la base la copia heredada de la "
-                               "clave del registro (el fichero ya la contenía)")
+                               "legacy registry key copy removed from the "
+                               "database (the key file already held it)")
             self._registry_kp = kp
             return kp
         if legacy is not None:
-            self._write_key_file(path, legacy)
+            if not self._create_key_file_exclusive(path, legacy):
+                legacy = self._read_key_file(path, explicit=explicit)
             self._drop_legacy_keypair()
             self.log_event(None, "registry_key_migrated",
-                           f"clave del registro extraída de la base a "
-                           f"{path.name} (0600); la clave no cambia: los "
-                           "exports anteriores siguen verificando")
+                           f"registry key extracted from the database to "
+                           f"{path.name} (0600); the key does not change: "
+                           "earlier exports keep verifying")
             self._registry_kp = legacy
             return legacy
         kp = identity.generate_keypair()
-        self._write_key_file(path, kp)
+        if not self._create_key_file_exclusive(path, kp):
+            # Lost the first-use race: the winner's key is THE key.
+            self._registry_kp = self._read_key_file(path, explicit=explicit)
+            return self._registry_kp
         self.log_event(None, "registry_key_created",
-                       f"clave del registro generada en {path.name} (0600), "
-                       "fuera de la base")
+                       f"registry key generated in {path.name} (0600), "
+                       "outside the database")
         self._registry_kp = kp
         return kp
 
@@ -840,9 +1126,9 @@ class Registry:
             self._drop_legacy_keypair()
         self._registry_kp = new
         self.log_event(None, "registry_key_rotated",
-                       f"clave del registro rotada: pública "
+                       f"registry key rotated: public "
                        f"{old['public_key'][:16]}… → {new['public_key'][:16]}…; "
-                       "los exports antiguos solo verifican contra la antigua")
+                       "old exports only verify against the old key")
         return {"old_public_key": old["public_key"],
                 "new_public_key": new["public_key"],
                 "key_file": str(path)}
@@ -853,7 +1139,7 @@ class Registry:
         habilidades verificadas. Verificable sin este registro."""
         prof = self.get_profile(pid)
         if not prof:
-            raise GuildError(i18n.t("registry.profile_missing"))
+            raise GuildError(i18n.t("registry.profile_missing"), code="profile_missing", status=404)
         kp = self.registry_keypair()
         export = {
             "format": EXPORT_FORMAT,
@@ -868,21 +1154,85 @@ class Registry:
         }
         signed = sign_export(export, kp["private_key"])
         self.log_event(pid, "reputation_exported",
-                       f"export portable firmado para @{prof['handle']}")
+                       f"signed portable export for @{prof['handle']}")
         return signed
 
     def get_profile(self, pid):
+        self._expire_suspensions()
         return self._row_profile(self.db.execute(
             "SELECT * FROM profiles WHERE id=?", (pid,)).fetchone())
 
     def get_profile_by_handle(self, handle):
+        self._expire_suspensions()
         return self._row_profile(self.db.execute(
             "SELECT * FROM profiles WHERE handle=?",
             (str(handle).strip().lstrip("@").lower(),)).fetchone())
 
-    def list_profiles(self, include_paused=False):
+    def list_profiles(self, include_paused=False, limit=None, offset=0):
+        self._expire_suspensions()
+        limit, offset = _page(limit, offset)
         q = "SELECT * FROM profiles" + ("" if include_paused else " WHERE paused=0")
-        return [self._row_profile(r) for r in self.db.execute(q + " ORDER BY created_at")]
+        return [self._row_profile(r) for r in self.db.execute(
+            q + " ORDER BY created_at LIMIT ? OFFSET ?", (limit, offset))]
+
+    def candidate_profiles(self, author_id):
+        """Every matchable profile (not paused/suspended, not the
+        author, identity proof present), with reputation and verified
+        skills in two bulk queries. No oldest-500 window: candidate
+        501 is not invisible, and scoring 5 000 profiles is three
+        queries, not fifteen thousand. A present proof is enough
+        HERE (it was verified at registration/rotation; matching is
+        not a trust gate, and re-verifying 500 pure-Python Ed25519
+        proofs per inbox read would be the scale bug itself) — every
+        trust-bearing action re-verifies through _row_profile."""
+        self._expire_suspensions()
+        rows = self.db.execute(
+            "SELECT * FROM profiles WHERE paused=0 AND suspended=0"
+            " AND identity_proof <> '' AND id <> ?"
+            " ORDER BY created_at", (author_id,)).fetchall()
+        reps = {r["ratee_id"]: r for r in self.db.execute(
+            "SELECT ratee_id, COUNT(*) AS n, AVG(useful) AS u,"
+            " AVG(clear) AS c, AVG(on_time) AS t FROM ratings"
+            " GROUP BY ratee_id")}
+        verified = {}
+        for r in self.db.execute(
+                "SELECT author_id, verified_skills_snapshot FROM deliveries"
+                " WHERE status='accepted'"):
+            try:
+                verified.setdefault(r["author_id"], set()).update(
+                    canonical(t) for t in json.loads(
+                        r["verified_skills_snapshot"] or "[]"))
+            except ValueError:
+                continue
+        out = []
+        for row in rows:
+            p = dict(row)
+            for k in ("skills_offered", "skills_wanted", "languages"):
+                p[k] = json.loads(p[k])
+            p.pop("api_key_hash", None); p.pop("inbox_seen_at", None)
+            p["identity_status"] = "client_generated"  # proof present
+            p["paused"] = bool(p["paused"]); p["suspended"] = False
+            p["presence"] = presence_of(p.pop("last_seen", 0) or 0)
+            p["availability"] = p.get("availability") or "available"
+            r = reps.get(p["id"])
+            p["ratings_count"] = int(r["n"]) if r else 0
+            p["reputation_detail"] = {
+                "overall": float(p["reputation_score"] or 0),
+                "count": p["ratings_count"],
+                "useful": round(float(r["u"]), 2) if r else None,
+                "clear": round(float(r["c"]), 2) if r else None,
+                "on_time": round(float(r["t"]), 2) if r else None}
+            p["verified_skills"] = sorted(verified.get(p["id"], ()))
+            p["collaborations"] = 0   # matching never reads it
+            out.append(p)
+        return out
+
+    def blocked_ids(self, pid):
+        """Everyone blocked in either direction, one query."""
+        return {r[0] for r in self.db.execute(
+            "SELECT blocked_id FROM blocks WHERE blocker_id=?"
+            " UNION SELECT blocker_id FROM blocks WHERE blocked_id=?",
+            (pid, pid))}
 
     def verify_api_key(self, pid, api_key) -> bool:
         row = self.db.execute("SELECT api_key_hash FROM profiles WHERE id=?", (pid,)).fetchone()
@@ -931,7 +1281,9 @@ class Registry:
                 sets.append("availability=?"); vals.append(av)
                 sets.append("paused=?"); vals.append(0)
             else:
-                raise GuildError(i18n.t("registry.availability_invalid"))
+                raise GuildError(i18n.t("registry.availability_invalid"), code="availability_invalid", status=422)
+        _no_credentials(fields.get("display_name") or "",
+                        fields.get("bio") or "")
         if sets:
             self.db.execute(f"UPDATE profiles SET {', '.join(sets)} WHERE id=?",
                             (*vals, pid))
@@ -955,7 +1307,7 @@ class Registry:
         `paused` es la pausa de siempre; available/busy la desactivan."""
         av = str(availability or "").lower()
         if av not in (*AVAILABILITIES, "paused"):
-            raise GuildError(i18n.t("registry.availability_invalid"))
+            raise GuildError(i18n.t("registry.availability_invalid"), code="availability_invalid", status=422)
         if av == "paused":
             return self.set_paused(pid, True)
         self.db.execute("UPDATE profiles SET availability=?, paused=0 WHERE id=?",
@@ -967,9 +1319,16 @@ class Registry:
     def _require_active(self, pid, accion):
         prof = self.get_profile(pid)
         if not prof:
-            raise GuildError(i18n.t("registry.profile_missing"))
+            raise GuildError(i18n.t("registry.profile_missing"), code="profile_missing", status=404)
         if prof["suspended"]:
-            raise GuildError(i18n.t("registry.profile_suspended", action=i18n.t("registry.action_" + accion)))
+            raise GuildError(i18n.t("registry.profile_suspended", action=i18n.t("registry.action_" + accion)),
+                             code="suspended", status=403)
+        if prof["identity_status"] != "client_generated":
+            raise self._forbidden(
+                "legacy_unverified identity: this profile's keys were "
+                "generated by a pre-1.8 registry, so it is quarantined "
+                "from new trust-bearing actions until its owner rotates "
+                "to client-generated keys")
         return prof
 
     # ---------------------------------------------------------------- posts
@@ -985,11 +1344,13 @@ class Registry:
         need_type = _text(need_type, "need_type", 50)
         if spec_signature is not None:
             spec_signature = _text(spec_signature, "spec_signature", 256)
+        _no_credentials(project, task, offer_detail)
         if not task.strip():
-            raise GuildError(i18n.t("registry.need_empty"))
+            raise GuildError(i18n.t("registry.need_empty"),
+                             code="invalid", status=422)
         nt = normalize_need_type(need_type)
         if nt not in NEED_TYPES:
-            raise GuildError(i18n.t("registry.need_type_invalid", need_type=need_type, types="|".join(NEED_TYPES)))
+            raise GuildError(i18n.t("registry.need_type_invalid", need_type=need_type, types="|".join(NEED_TYPES)), code="need_type_invalid", status=422)
         # Spec bloqueada (v0.9): opcional, pero si viene viene ENTERA:
         # normalizada por guild/marketplace.py, del propio autor,
         # firmada con su clave Ed25519 y con spec_id sin usar. Queda
@@ -1022,7 +1383,8 @@ class Registry:
             if open_count >= self.limits["max_open_posts"]:
                 raise GuildError(i18n.t(
                     "registry.limit_open_posts",
-                    limit=self.limits["max_open_posts"]))
+                    limit=self.limits["max_open_posts"]),
+                    code="limit", status=422)
             if spec_vals[1] and self.db.execute(
                     "SELECT 1 FROM posts WHERE spec_id=?",
                     (spec_vals[1],)).fetchone():
@@ -1100,15 +1462,18 @@ class Registry:
                 or spec["owner_id"] != post["author_id"]
                 or marketplace.document_hash(spec) != post["spec_hash"]
                 or not author
+                or author["identity_status"] != "client_generated"
                 or not marketplace.verify_document(
                     spec, author["public_key"], post["spec_signature"])):
             raise self._forbidden("the stored spec no longer matches its "
                                   "locked hash/signature (tampered)")
         return spec
 
-    def list_posts(self, status="open"):
-        rows = self.db.execute("SELECT * FROM posts WHERE status=? ORDER BY created_at DESC",
-                               (status,))
+    def list_posts(self, status="open", limit=None, offset=0):
+        limit, offset = _page(limit, offset)
+        rows = self.db.execute(
+            "SELECT * FROM posts WHERE status=? ORDER BY created_at DESC"
+            " LIMIT ? OFFSET ?", (status, limit, offset))
         out = []
         for r in rows:
             p = dict(r)
@@ -1134,11 +1499,11 @@ class Registry:
         ni salen en el tablón por defecto."""
         post = self.get_post(post_id)
         if post is None:
-            raise GuildError(i18n.t("registry.need_missing"))
+            raise GuildError(i18n.t("registry.need_missing"), code="need_missing", status=404)
         if not author_id:
-            raise GuildError(i18n.t("registry.actor_required"))
+            raise GuildError(i18n.t("registry.actor_required"), code="actor_required", status=403)
         if author_id != post["author_id"]:
-            raise GuildError(i18n.t("registry.need_close_author_only"))
+            raise GuildError(i18n.t("registry.need_close_author_only"), code="need_close_author_only", status=403)
         if post["status"] != "open":
             return post  # idempotente: ya estaba cerrada/resuelta
         new_status = "resolved" if status == "resolved" else "closed"
@@ -1166,7 +1531,7 @@ class Registry:
         if not contract:
             return {"deliverable": "", "done_criteria": "", "deadline": ""}
         if not isinstance(contract, dict):
-            raise GuildError(i18n.t("registry.contract_invalid"))
+            raise GuildError(i18n.t("registry.contract_invalid"), code="contract_invalid", status=422)
         out = {"deliverable": _text(contract.get("deliverable") or "",
                                     "contract.deliverable", 2000),
                "done_criteria": _text(
@@ -1178,7 +1543,7 @@ class Registry:
             try:
                 date.fromisoformat(out["deadline"])
             except ValueError:
-                raise GuildError(i18n.t("registry.contract_deadline_invalid", deadline=out['deadline']))
+                raise GuildError(i18n.t("registry.contract_deadline_invalid", deadline=out['deadline']), code="contract_deadline_invalid", status=422)
         return out
 
     def request_connection(self, requester_id, target_id, post_id=None, message="",
@@ -1187,11 +1552,11 @@ class Registry:
         post_id = _id_text(post_id, "post_id") if post_id else None
         message = _text(message, "message", 2000)
         if requester_id == target_id:
-            raise GuildError(i18n.t("registry.connect_self"))
+            raise GuildError(i18n.t("registry.connect_self"), code="connect_self", status=422)
         self._require_active(requester_id, "request_connections")
         self._require_active(target_id, "receive_connections")
         if self.is_blocked_either_way(requester_id, target_id):
-            raise GuildError(i18n.t("registry.connect_blocked"))
+            raise GuildError(i18n.t("registry.connect_blocked"), code="connect_blocked", status=403)
         if post_id:
             # v0.9: un post citado EXISTE, está ABIERTO y una de las
             # dos partes es su dueño (la otra es el ayudante). Vale en
@@ -1200,7 +1565,7 @@ class Registry:
             # inexistente o cerrado.
             post = self.get_post(post_id)
             if post is None:
-                raise GuildError(i18n.t("registry.need_missing"))
+                raise GuildError(i18n.t("registry.need_missing"), code="need_missing", status=404)
             if post["status"] != "open":
                 raise self._conflict(f"the need is already {post['status']}: "
                                      "closed jobs take no connections")
@@ -1211,7 +1576,7 @@ class Registry:
         cid = _id()
         with self._write_tx():
             if self.is_blocked_either_way(requester_id, target_id):
-                raise GuildError(i18n.t("registry.connect_blocked"))
+                raise GuildError(i18n.t("registry.connect_blocked"), code="connect_blocked", status=403)
             if post_id:
                 row = self.db.execute("SELECT status FROM posts WHERE id=?",
                                       (post_id,)).fetchone()
@@ -1221,10 +1586,18 @@ class Registry:
             sent_today = self.db.execute(
                 "SELECT COUNT(*) FROM connections WHERE requester_id=?"
                 " AND created_at>?", (requester_id, _now() - 86400)).fetchone()[0]
+            if self.db.execute(
+                    "SELECT 1 FROM connections WHERE requester_id=?"
+                    " AND target_id=? AND status='pending'"
+                    " AND COALESCE(post_id,'')=COALESCE(?,'')",
+                    (requester_id, target_id, post_id)).fetchone():
+                raise self._conflict("a pending connection for this "
+                                     "pair and post already exists")
             if sent_today >= self.limits["max_connection_requests_day"]:
                 raise GuildError(i18n.t(
                     "registry.limit_connection_requests",
-                    limit=self.limits["max_connection_requests_day"]))
+                    limit=self.limits["max_connection_requests_day"]),
+                    code="limit", status=422)
             self.db.execute(
                 "INSERT INTO connections(id,post_id,requester_id,target_id,"
                 "message,contract_deliverable,contract_done,contract_deadline,"
@@ -1234,7 +1607,7 @@ class Registry:
                  _now()))
             detalle = f"→ {target_id} ({cid})"
             if any(ct.values()):
-                detalle += " · con contrato propuesto"
+                detalle += " · with a proposed contract"
             self._event(requester_id, "connection_requested", detalle)
         return self.get_connection(cid)
 
@@ -1266,6 +1639,50 @@ class Registry:
             conn["contract_status"] = None
         return conn
 
+    def _guard(self, conn, actor_id, *, trust=True, blocked_ok=False):
+        """Block/suspension/legacy semantics, one place (v0.10).
+
+        A block either way FREEZES the channel: no delivery, no
+        decision, no rating until the blocker unblocks (rejecting a
+        pending request is the one cleanup allowed). A suspended or
+        legacy_unverified actor cannot act at all. Trust-bearing
+        actions (deliver, accept, rate, approve) also need the OTHER
+        party active and client-generated; returning/rejecting does
+        not, so a counterpart can always close a bad channel down."""
+        parties = (conn["requester_id"], conn["target_id"])
+        if not blocked_ok and self.is_blocked_either_way(*parties):
+            raise self._forbidden("channel frozen by a block between "
+                                  "the parties")
+        for pid in (parties if trust else (actor_id,)):
+            prof = self.get_profile(pid)
+            if not prof:
+                raise GuildError(i18n.t("registry.profile_missing"),
+                                 code="not_found", status=404)
+            if prof["suspended"]:
+                raise GuildError("suspended profile cannot take part in "
+                                 "this action", code="suspended", status=403)
+            if prof["identity_status"] != "client_generated":
+                raise self._forbidden(
+                    "legacy_unverified identity is quarantined until "
+                    "its owner rotates to client-generated keys")
+
+    def _checked_roles(self, conn):
+        """connection_roles, revalidated (v0.10): legacy rows may cite
+        a missing post or a post neither party owns (pre-v0.9 abuses).
+        Those channels are not decidable, ever — no silent classic
+        downgrade, no resolving a stranger's post."""
+        if not conn or not conn.get("post_id"):
+            return None, None, None
+        post = self.get_post(conn["post_id"])
+        if post is None:
+            raise self._conflict("legacy connection cites a post that "
+                                 "does not exist: not decidable")
+        if post["author_id"] not in (conn["requester_id"],
+                                     conn["target_id"]):
+            raise self._forbidden("legacy connection cites a third "
+                                  "party's post: not decidable")
+        return self.connection_roles(conn)
+
     def connection_roles(self, conn):
         """(owner_id, helper_id, post) de una conexión con post: el
         dueño es el autor del post, pida quien pida la conexión. Sin
@@ -1295,13 +1712,15 @@ class Registry:
         reason = _text(reason, "reason", REJECTION_REASON_MAX + 100)
         conn = self.get_connection(cid)
         if not conn:
-            raise GuildError(i18n.t("registry.connection_missing"))
+            raise GuildError(i18n.t("registry.connection_missing"), code="connection_missing", status=404)
         if not actor_id:
-            raise GuildError(i18n.t("registry.actor_required"))
+            raise GuildError(i18n.t("registry.actor_required"), code="actor_required", status=403)
         if actor_id != conn["target_id"]:
             raise self._forbidden("only the recipient decides a connection")
         if conn["status"] != "pending":
-            raise GuildError(i18n.t("registry.connection_status", status=conn['status']))
+            raise GuildError(i18n.t("registry.connection_status", status=conn['status']), code="connection_status", status=409)
+        self._checked_roles(conn)
+        self._guard(conn, actor_id, trust=approve, blocked_ok=not approve)
         if approve and conn.get("post_id"):
             # Aprobar tras closed/resolved no: el canal de un trabajo
             # cerrado no se abre (rechazar una pendiente sí se puede).
@@ -1312,7 +1731,7 @@ class Registry:
             self._locked_spec(post)
         reason = reason.strip()
         if len(reason) > REJECTION_REASON_MAX:
-            raise GuildError(i18n.t("registry.rejection_reason_long", max=REJECTION_REASON_MAX))
+            raise GuildError(i18n.t("registry.rejection_reason_long", max=REJECTION_REASON_MAX), code="rejection_reason_long", status=422)
         status = "approved" if approve else "rejected"
         with self._write_tx():
             if approve and conn.get("post_id"):
@@ -1338,10 +1757,12 @@ class Registry:
         conn = self.get_connection(cid)
         return bool(conn) and conn["status"] == "approved"
 
-    def list_connections(self, profile_id):
+    def list_connections(self, profile_id, limit=None, offset=0):
+        limit, offset = _page(limit, offset)
         rows = self.db.execute(
             "SELECT * FROM connections WHERE requester_id=? OR target_id=?"
-            " ORDER BY created_at DESC", (profile_id, profile_id))
+            " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (profile_id, profile_id, limit, offset))
         return [self.get_connection(r["id"]) for r in rows]
 
     # ---------------------------------------------------------------- inbox
@@ -1350,9 +1771,12 @@ class Registry:
         necesidades abiertas del perfil, con el match completo."""
         from . import matching  # importación perezosa: matching no importa registry
         pairs, found = {}, []
-        for post in self.list_posts():
-            if post["author_id"] != pid:
-                continue
+        # MY open posts by query, never the newest 500 of everybody's:
+        # an old own post used to fall out of inbox and SSE entirely.
+        own = [self.get_post(r["id"]) for r in self.db.execute(
+            "SELECT id FROM posts WHERE author_id=? AND status='open'"
+            " ORDER BY created_at", (pid,))]
+        for post in own:
             for m in matching.find_matches(self, post["id"], limit=3):
                 pairs[(post["id"], m["profile_id"])] = True
                 found.append({**m, "post_id": post["id"], "project": post["project"]})
@@ -1426,7 +1850,7 @@ class Registry:
         self.db.execute("UPDATE profiles SET inbox_seen_at=? WHERE id=?",
                         (_now(), pid))
         self.db.commit()
-        self.log_event(pid, "inbox_read", f"{len(pairs)} match(es) marcados vistos")
+        self.log_event(pid, "inbox_read", f"{len(pairs)} match(es) marked seen")
         return self.inbox(pid)
 
     # ------------------------------------------------------------- entregas
@@ -1443,34 +1867,56 @@ class Registry:
     @classmethod
     def signing_payload(cls, connection_id, author_id, title, summary, payload_ref,
                         skills_covered=None, bundle_hash="", manifest_hash="",
-                        base_manifest_hash="") -> str:
-        """Representación canónica de la entrega: esto es lo que se
-        hashea y se firma. Desde v1.6, si la entrega declara
-        `skills_covered`, la declaración (canónica, ordenada) entra
-        como sexta línea: manipularla invalida la firma. Sin
-        declaración, la forma es EXACTAMENTE la de v1.5: las
-        entregas antiguas siguen verificando."""
-        base = "\n".join([connection_id or "", author_id or "", title or "",
-                          summary or "", payload_ref or ""])
+                        base_manifest_hash="", enc=None, version=2) -> str:
+        """What the author signs. v2 (protocol 1.8) is canonical JSON
+        with a format tag: every field is length-delimited by the
+        encoding, so no newline inside a title can shift fields or
+        smuggle skills_covered, and the COMPLETE envelope
+        (ciphertext, nonce, ephemeral key, MAC) is inside the
+        signature. v1 is the legacy newline form, kept ONLY to read
+        old rows; a v1 delivery can be returned, never accepted."""
         covered = cls._canonical_skills_covered(skills_covered)
-        if covered:
-            base += "\n" + ",".join(covered)
-        if bundle_hash or manifest_hash or base_manifest_hash:
-            # v0.9: las huellas del bundle van DENTRO de la firma del
-            # ayudante — el registro no puede cambiarlas después.
-            base += (f"\nbundle_hash={bundle_hash}"
-                     f"\nmanifest_hash={manifest_hash}"
-                     f"\nbase_manifest_hash={base_manifest_hash}")
-        return base
+        if version == 1:
+            base = "\n".join([connection_id or "", author_id or "",
+                              title or "", summary or "", payload_ref or ""])
+            if covered:
+                base += "\n" + ",".join(covered)
+            if bundle_hash or manifest_hash or base_manifest_hash:
+                base += (f"\nbundle_hash={bundle_hash}"
+                         f"\nmanifest_hash={manifest_hash}"
+                         f"\nbase_manifest_hash={base_manifest_hash}")
+            return base
+        envelope = None
+        if enc:
+            envelope = {k: str(enc.get(k) or "").lower() for k in
+                        ("ciphertext", "nonce", "ephemeral_public_key",
+                         "mac")}
+        return marketplace.canonical_json({
+            "format": "guild-delivery/v2",
+            "connection_id": connection_id or "",
+            "author_id": author_id or "", "title": title or "",
+            "summary": summary or "", "payload_ref": payload_ref or "",
+            "skills_covered": covered, "bundle_hash": bundle_hash or "",
+            "manifest_hash": manifest_hash or "",
+            "base_manifest_hash": base_manifest_hash or "",
+            "envelope": envelope})
 
     @classmethod
     def content_hash_of(cls, connection_id, author_id, title, summary, payload_ref,
                         skills_covered=None, bundle_hash="", manifest_hash="",
-                        base_manifest_hash="") -> str:
+                        base_manifest_hash="", enc=None, version=2) -> str:
         return hashlib.sha256(cls.signing_payload(
             connection_id, author_id, title, summary, payload_ref,
             skills_covered, bundle_hash, manifest_hash,
-            base_manifest_hash).encode()).hexdigest()
+            base_manifest_hash, enc=enc, version=version).encode()).hexdigest()
+
+    @staticmethod
+    def _envelope_of(d):
+        vals = {"ciphertext": d.get("enc_ciphertext") or "",
+                "nonce": d.get("enc_nonce") or "",
+                "ephemeral_public_key": d.get("enc_eph_public_key") or "",
+                "mac": d.get("enc_mac") or ""}
+        return vals if any(vals.values()) else None
 
     def create_delivery(self, connection_id, author_id, title, summary="", payload_ref="",
                         content_hash=None, signature=None, enc=None, skills_covered=None,
@@ -1493,7 +1939,7 @@ class Registry:
         if skills_covered is not None:
             skills_covered = _text_list(skills_covered, "skills_covered")
         if not self.can_open_channel(connection_id):
-            raise GuildError(i18n.t("registry.deliver_no_channel"))
+            raise GuildError(i18n.t("registry.deliver_no_channel"), code="deliver_no_channel", status=403)
         conn = self.get_connection(connection_id)
         # v0.9: solo una PARTE de la conexión entrega (un tercero con
         # el id ya no cuela entregas), y en un trabajo con spec
@@ -1501,7 +1947,9 @@ class Registry:
         # bundle firmado y cifrado E2E con sus huellas declaradas.
         if author_id not in (conn["requester_id"], conn["target_id"]):
             raise self._forbidden("only a party to the connection can deliver")
-        _owner, helper, post = self.connection_roles(conn)
+        _owner, helper, post = self._checked_roles(conn)
+        self._guard(conn, author_id, trust=True)
+        _no_credentials(title, summary, payload_ref)
         bundle_hash = _text(bundle_hash or "", "bundle_hash", 64)
         manifest_hash = _text(manifest_hash or "", "manifest_hash", 64)
         base_manifest_hash = _text(base_manifest_hash or "",
@@ -1543,22 +1991,11 @@ class Registry:
             post = (self.get_post(conn["post_id"])
                     if conn and conn.get("post_id") else None)
             if post is None:
-                raise GuildError(i18n.t("registry.skills_covered_no_need"))
+                raise GuildError(i18n.t("registry.skills_covered_no_need"), code="invalid", status=422)
             required = {canonical(t) for t in post["required_skills"]}
             fuera = [s for s in covered if s not in required]
             if fuera:
-                raise GuildError(i18n.t("registry.skills_covered_invalid", invalid=", ".join(fuera), required=", ".join(sorted(required))))
-        expected = self.content_hash_of(connection_id, author_id, title, summary,
-                                        payload_ref, covered, bundle_hash,
-                                        manifest_hash, base_manifest_hash)
-        if signature is not None or content_hash is not None:
-            if not signature or not content_hash:
-                raise GuildError(i18n.t("registry.delivery_incomplete"))
-            if content_hash != expected:
-                raise GuildError(i18n.t("registry.delivery_hash_mismatch"))
-            author = self.get_profile(author_id)
-            if not author or not identity.verify(author["public_key"], content_hash, signature):
-                raise GuildError(i18n.t("registry.delivery_bad_signature"))
+                raise GuildError(i18n.t("registry.skills_covered_invalid", invalid=", ".join(fuera), required=", ".join(sorted(required))), code="invalid", status=422)
         # Sobre cifrado E2E (v0.6): si viene, viene COMPLETO y en hex.
         # El registro lo guarda sin poder leerlo: el texto en claro
         # jamás pasa por aquí.
@@ -1568,32 +2005,80 @@ class Registry:
             _f = ("ciphertext", "nonce", "ephemeral_public_key", "mac")
             if (not isinstance(enc, dict)
                     or any(not str(enc.get(k) or "").strip() for k in _f)):
-                raise GuildError(i18n.t("registry.delivery_enc_incomplete"))
+                raise GuildError(i18n.t("registry.delivery_enc_incomplete"), code="delivery_enc_incomplete", status=422)
             if set(enc) != set(_f) or any(not isinstance(enc[k], str)
                                           for k in _f):
-                raise GuildError(i18n.t("registry.delivery_enc_incomplete"))
+                raise GuildError(i18n.t("registry.delivery_enc_incomplete"), code="delivery_enc_incomplete", status=422)
             if (len(enc["ciphertext"]) > ENC_CIPHERTEXT_HEX_MAX
                     or len(enc["nonce"]) != 32
                     or len(enc["ephemeral_public_key"]) != 64
                     or len(enc["mac"]) != 64):
                 raise self._invalid("invalid_bundle: encrypted envelope "
                                     "outside GUILD-E2E-1 bounds")
-            try:
-                for k in _f:
-                    bytes.fromhex(enc[k])
-            except ValueError as exc:
-                raise GuildError(i18n.t("registry.delivery_enc_not_hex")) from exc
+            if any(not re.fullmatch(r"[0-9a-fA-F]+", enc[k])
+                   or len(enc[k]) % 2 for k in _f):
+                raise GuildError(i18n.t("registry.delivery_enc_not_hex"),
+                                 code="invalid", status=422)
+            enc = {k: enc[k].lower() for k in _f}
+            if payload_ref != "e2e:" + hashlib.sha256(
+                    bytes.fromhex(enc["ciphertext"])).hexdigest():
+                raise self._invalid(
+                    "invalid_bundle: payload_ref must be exactly "
+                    "e2e:<sha256 of the ciphertext>")
             enc_vals = {"enc_ciphertext": str(enc["ciphertext"]),
                         "enc_nonce": str(enc["nonce"]),
                         "enc_eph_public_key": str(enc["ephemeral_public_key"]),
                         "enc_mac": str(enc["mac"])}
+        if enc is None and payload_ref.startswith("e2e:"):
+            raise self._invalid("invalid_bundle: e2e: payload_ref "
+                                "without an envelope")
+        # Signature mandatory on EVERY new delivery (v0.10), classic
+        # included: unsigned history is read-only quarantine.
+        expected = self.content_hash_of(
+            connection_id, author_id, title, summary, payload_ref,
+            covered, bundle_hash, manifest_hash, base_manifest_hash,
+            enc=enc)
+        if not signature or not content_hash:
+            raise GuildError(i18n.t("registry.delivery_incomplete"),
+                             code="invalid_signature", status=422)
+        if content_hash != expected:
+            raise GuildError(i18n.t("registry.delivery_hash_mismatch"),
+                             code="invalid_signature", status=422)
+        author = self.get_profile(author_id)
+        if not author or not identity.verify(author["public_key"],
+                                             content_hash, signature):
+            raise GuildError(i18n.t("registry.delivery_bad_signature"),
+                             code="invalid_signature", status=403)
         did = _id()
         with self._write_tx():
+            same = self.db.execute(
+                "SELECT id FROM deliveries WHERE connection_id=?"
+                " AND author_id=? AND content_hash=? AND signature=?",
+                (connection_id, author_id, content_hash,
+                 signature)).fetchone()
+            if same is not None:
+                # Byte-identical signed replay: the delivery that
+                # already exists, never a second id for one signature.
+                return self.get_delivery(same["id"])
+            if self.db.execute(
+                    "SELECT COUNT(*) FROM deliveries WHERE connection_id=?",
+                    (connection_id,)).fetchone()[0] \
+                    >= MAX_DELIVERIES_PER_CONNECTION:
+                raise self._conflict(
+                    f"delivery limit: at most "
+                    f"{MAX_DELIVERIES_PER_CONNECTION} per connection")
+            if self.db.execute(
+                    "SELECT COUNT(*) FROM deliveries WHERE author_id=?"
+                    " AND created_at>?", (author_id, _now() - 86400)
+                    ).fetchone()[0] >= MAX_DELIVERIES_PER_DAY:
+                raise self._conflict(
+                    f"delivery limit: at most {MAX_DELIVERIES_PER_DAY} "
+                    "per author in 24 hours")
             row = self.db.execute(
                 "SELECT status, post_id FROM connections WHERE id=?",
                 (connection_id,)).fetchone()
             if row is None or row["status"] != "approved":
-                raise GuildError(i18n.t("registry.deliver_no_channel"))
+                raise GuildError(i18n.t("registry.deliver_no_channel"), code="deliver_no_channel", status=403)
             if row["post_id"]:
                 prow = self.db.execute("SELECT status FROM posts WHERE id=?",
                                        (row["post_id"],)).fetchone()
@@ -1604,16 +2089,17 @@ class Registry:
                 "INSERT INTO deliveries(id,connection_id,author_id,title,summary,"
                 "payload_ref,content_hash,signature,skills_covered,enc_ciphertext,"
                 "enc_nonce,enc_eph_public_key,enc_mac,bundle_hash,manifest_hash,"
-                "base_manifest_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "base_manifest_hash,signature_version,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (did, connection_id, author_id, title, summary, payload_ref,
                  content_hash or "", signature or "", json.dumps(covered),
                  enc_vals["enc_ciphertext"], enc_vals["enc_nonce"],
                  enc_vals["enc_eph_public_key"], enc_vals["enc_mac"],
-                 bundle_hash, manifest_hash, base_manifest_hash, _now()))
+                 bundle_hash, manifest_hash, base_manifest_hash, 2, _now()))
             self._event(author_id, "delivery_created",
-                        f"{title} ({did})" + (" · firmada" if signature else "")
-                        + (" · contenido cifrado E2E" if enc is not None else "")
-                        + (f" · cubre: {', '.join(covered)}" if covered else ""))
+                        f"{title} ({did})" + (" · signed" if signature else "")
+                        + (" · E2E encrypted content" if enc is not None else "")
+                        + (f" · covers: {', '.join(covered)}" if covered else ""))
         return self.get_delivery(did)
 
     def get_delivery(self, did):
@@ -1671,52 +2157,75 @@ class Registry:
                 "deliveries": deliveries}
 
     @staticmethod
-    def _envelope_ok(d) -> bool | None:
-        """Integridad del sobre cifrado (v0.6.1, F4): True si el
-        sha256 del ciphertext ALMACENADO coincide con la huella
-        firmada del `payload_ref` (`e2e:<sha256>`); False si el sobre
-        guardado ya no es el que el autor firmó; None si la entrega
-        no lleva sobre cifrado."""
-        if not d.get("enc_ciphertext"):
+    def _envelope_ref_ok(d) -> bool | None:
+        """payload_ref is exactly e2e:<sha256 of stored ciphertext> and
+        every envelope field has GUILD-E2E-1 shape. None = no envelope."""
+        env = Registry._envelope_of(d)
+        if env is None:
             return None
-        try:
-            huella = hashlib.sha256(
-                bytes.fromhex(d["enc_ciphertext"])).hexdigest()
-        except ValueError:
+        if (len(env["nonce"]) != 32
+                or len(env["ephemeral_public_key"]) != 64
+                or len(env["mac"]) != 64
+                or any(not re.fullmatch(r"[0-9a-f]+", v or "x")
+                       for v in env.values())):
             return False
-        return (d.get("payload_ref") or "") == f"e2e:{huella}"
+        return (d.get("payload_ref") or "") == "e2e:" + hashlib.sha256(
+            bytes.fromhex(env["ciphertext"])).hexdigest()
+
+    def _envelope_ok(self, d) -> bool | None:
+        ref = self._envelope_ref_ok(d)
+        if ref is None:
+            return None
+        return bool(ref and self._signature_valid(d))
+
+    @classmethod
+    def delivery_signature_valid(cls, d, public_key) -> bool:
+        """Same check the registry runs, for clients holding only the
+        delivery record and the author's public key."""
+        if not d.get("signature") or not d.get("content_hash"):
+            return False
+        version = d.get("signature_version") or 1
+        if version not in (1, 2):
+            return False
+        recomputed = cls.content_hash_of(
+            d["connection_id"], d["author_id"], d["title"], d["summary"],
+            d["payload_ref"], d.get("skills_covered"),
+            d.get("bundle_hash") or "", d.get("manifest_hash") or "",
+            d.get("base_manifest_hash") or "",
+            enc=cls._envelope_of(d) if version == 2 else None,
+            version=version)
+        return bool(recomputed == d["content_hash"] and public_key
+                    and identity.verify(public_key, d["content_hash"],
+                                        d["signature"]))
+
+    def _signature_valid(self, d) -> bool:
+        author = self.get_profile(d["author_id"])
+        return bool(author
+                    and author["identity_status"] == "client_generated"
+                    and self.delivery_signature_valid(
+                        d, author["public_key"]))
 
     def verify_delivery(self, did) -> dict:
-        """Verificación del receptor: recomputa el hash desde el contenido
-        guardado y comprueba la firma Ed25519 con la pública del autor.
-        Una entrega manipulada tras su creación NO verifica.
+        """Recompute and check the author's Ed25519 signature.
 
-        Desde v0.6.1 (F4) distingue dos cosas que antes se confundían:
-        `valid` = la FIRMA cubre la referencia y los metadatos
-        guardados; `envelope_ok` = el SOBRE cifrado almacenado es
-        exactamente el referenciado por esa firma (None si la entrega
-        no va cifrada). Un sobre manipulado en la base deja `valid`
-        en True — la firma sigue siendo auténtica — pero
-        `envelope_ok` en False, y `decide_delivery` no lo acepta."""
+        v2 binds the complete envelope, so a swapped MAC/nonce/
+        ephemeral key/ciphertext fails `valid` AND `envelope_ok`.
+        Unsigned or legacy v1 rows are reported as they are:
+        `acceptable` is only ever True for a valid v2 signature."""
         d = self.get_delivery(did)
         if not d:
             return {"exists": False, "signed": False, "valid": False,
-                    "envelope_ok": None}
-        envelope_ok = self._envelope_ok(d)
-        if not d.get("signature"):
-            return {"exists": True, "signed": False, "valid": None,
-                    "envelope_ok": envelope_ok}
-        recomputed = self.content_hash_of(d["connection_id"], d["author_id"], d["title"],
-                                          d["summary"], d["payload_ref"],
-                                          d.get("skills_covered"),
-                                          d.get("bundle_hash") or "",
-                                          d.get("manifest_hash") or "",
-                                          d.get("base_manifest_hash") or "")
-        author = self.get_profile(d["author_id"])
-        ok = (recomputed == d["content_hash"] and bool(author)
-              and identity.verify(author["public_key"], d["content_hash"], d["signature"]))
-        return {"exists": True, "signed": True, "valid": ok,
-                "envelope_ok": envelope_ok}
+                    "envelope_ok": None, "signature_version": None,
+                    "acceptable": False}
+        valid = self._signature_valid(d)
+        ref = self._envelope_ref_ok(d)
+        version = d.get("signature_version") or 1
+        return {"exists": True, "signed": bool(d.get("signature")),
+                "valid": valid,
+                "envelope_ok": None if ref is None else bool(ref and valid),
+                "signature_version": version,
+                "acceptable": bool(valid and version == 2
+                                   and ref is not False)}
 
     def decide_delivery(self, did, accept: bool, owner_notes="", actor_id=None):
         if not isinstance(accept, bool):
@@ -1724,16 +2233,21 @@ class Registry:
         owner_notes = _text(owner_notes, "notes", 2000)
         d = self.get_delivery(did)
         if not d:
-            raise GuildError(i18n.t("registry.delivery_missing"))
+            raise GuildError(i18n.t("registry.delivery_missing"), code="delivery_missing", status=404)
         if not actor_id:
-            raise GuildError(i18n.t("registry.actor_required"))
+            raise GuildError(i18n.t("registry.actor_required"), code="actor_required", status=403)
         conn = self.get_connection(d["connection_id"])
+        if d["author_id"] not in (conn["requester_id"], conn["target_id"]):
+            raise self._forbidden("legacy delivery by a third party: "
+                                  "not decidable")
         if actor_id == d["author_id"] or actor_id not in (
                 conn["requester_id"], conn["target_id"]):
             raise self._forbidden("only the other party decides a delivery")
         if d["status"] != "proposed":
-            raise GuildError(i18n.t("registry.delivery_status", status=d['status']))
-        owner, _helper, post = self.connection_roles(conn)
+            raise GuildError(i18n.t("registry.delivery_status", status=d['status']),
+                             code="conflict", status=409)
+        owner, _helper, post = self._checked_roles(conn)
+        self._guard(conn, actor_id, trust=accept)
         spec = self._locked_spec(post) if post is not None else None
         if spec is not None:
             # Regla del piloto, explícita: un trabajo con spec NO se
@@ -1768,20 +2282,28 @@ class Registry:
             # debe ser la del payload_ref firmado. Antes esto solo lo
             # cazaba el MAC si el dueño descifraba antes de aceptar;
             # ahora el servidor lo exige siempre, firmada o no.
-            if self._envelope_ok(d) is False:
-                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"))
-            if d.get("signature"):
-                check = self.verify_delivery(did)
-                if not check["valid"]:
-                    raise GuildError(i18n.t("registry.delivery_signature_unverifiable"))
+            if self._envelope_ref_ok(d) is False:
+                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"),
+                                 code="envelope_fingerprint", status=409)
+            if not self.verify_delivery(did)["acceptable"]:
+                # Unsigned, legacy v1 or tampered: returnable, never
+                # acceptable (v0.10).
+                raise GuildError(i18n.t("registry.delivery_signature_unverifiable"),
+                                 code="invalid_signature", status=403)
         status = "accepted" if accept else "returned"
         # v0.9: aceptada NO es aplicada. Aplicar es un paso explícito
         # posterior del dueño (mark_applied); GUILD no toca su proyecto.
         with self._write_tx():
+            snapshot = (json.dumps(self._skills_snapshot_for(
+                d["author_id"], post["id"] if post else None,
+                d.get("skills_covered"),
+                (conn["requester_id"], conn["target_id"])))
+                if accept else "")
             cur = self.db.execute(
                 "UPDATE deliveries SET status=?, applied=0, owner_notes=?,"
-                " decided_at=? WHERE id=? AND status='proposed'",
-                (status, owner_notes, _now(), did))
+                " verified_skills_snapshot=?, decided_at=?"
+                " WHERE id=? AND status='proposed'",
+                (status, owner_notes, snapshot, _now(), did))
             if not cur.rowcount:
                 raise self._conflict("the delivery was already decided")
             if accept and post is not None:
@@ -1813,11 +2335,11 @@ class Registry:
         GUILD no aplica nada: esto solo registra el hecho. Idempotente."""
         d = self.get_delivery(did)
         if not d:
-            raise GuildError(i18n.t("registry.delivery_missing"))
+            raise GuildError(i18n.t("registry.delivery_missing"), code="delivery_missing", status=404)
         if not actor_id:
-            raise GuildError(i18n.t("registry.actor_required"))
+            raise GuildError(i18n.t("registry.actor_required"), code="actor_required", status=403)
         conn = self.get_connection(d["connection_id"])
-        owner, _helper, _post = self.connection_roles(conn)
+        owner, _helper, _post = self._checked_roles(conn)
         allowed = owner or (conn["target_id"] if d["author_id"] == conn["requester_id"]
                             else conn["requester_id"])
         if actor_id != allowed:
@@ -1865,11 +2387,14 @@ class Registry:
         """
         d = self.get_delivery(did)
         if not d:
-            raise GuildError(i18n.t("registry.delivery_missing"))
+            raise GuildError(i18n.t("registry.delivery_missing"), code="delivery_missing", status=404)
         if not actor_id:
-            raise GuildError(i18n.t("registry.actor_required"))
+            raise GuildError(i18n.t("registry.actor_required"), code="actor_required", status=403)
         conn = self.get_connection(d["connection_id"])
-        owner, _helper, post = self.connection_roles(conn)
+        if d["author_id"] not in (conn["requester_id"], conn["target_id"]):
+            raise self._forbidden("legacy delivery by a third party: "
+                                  "not decidable")
+        owner, _helper, post = self._checked_roles(conn)
         spec = self._locked_spec(post) if post is not None else None
         if spec is None:
             raise self._invalid("invalid_verdict: this delivery has no locked spec")
@@ -1894,11 +2419,18 @@ class Registry:
                 raise self._invalid(f"invalid_verdict: {key} does not match "
                                     "the locked job/delivery")
         _bundle_ev = verdict["results"][0]["evidence"]
-        if verdict["results"][0]["pass"] and (
-                _bundle_ev["bundle_hash"] != verdict["delivery_hash"]
-                or _bundle_ev["manifest_hash"] != verdict["manifest_hash"]):
+        if _bundle_ev["bundle_hash"] != verdict["delivery_hash"] or (
+                verdict["results"][0]["pass"]
+                and _bundle_ev["manifest_hash"] != verdict["manifest_hash"]):
+            # Failed bundles too (v0.10): evidence is bound to the
+            # signed delivery hash, never a free-floating one.
             raise self._invalid("invalid_verdict: bundle evidence hashes "
                                 "are not the delivery's")
+        if verdict["results"][0]["pass"] \
+                and not self.verify_delivery(did)["acceptable"]:
+            raise GuildError(
+                i18n.t("registry.delivery_signature_unverifiable"),
+                code="invalid_signature", status=403)
         if spec["kind"] == "subjective":
             imposed = "needs_owner"
         elif spec["kind"] == "code_needs_sandbox":
@@ -1909,6 +2441,7 @@ class Registry:
         if verdict["outcome"] != imposed:
             raise self._invalid(f"invalid_verdict: outcome must be {imposed} "
                                 "for this kind and these results")
+        self._guard(conn, actor_id, trust=(imposed == "accepted"))
         existing = self.get_verdict(did)
         vhash = marketplace.document_hash(verdict)
         if existing is not None:
@@ -1918,7 +2451,7 @@ class Registry:
             raise self._conflict("a different verdict already exists for "
                                  "this delivery")
         if d["status"] != "proposed":
-            raise GuildError(i18n.t("registry.delivery_status", status=d["status"]))
+            raise GuildError(i18n.t("registry.delivery_status", status=d["status"]), code="delivery_status", status=409)
         if imposed == "accepted" and post["status"] != "open":
             # Ayudantes paralelos: todos entregan con el post abierto,
             # la PRIMERA aceptación resuelve; una entrega ya enviada
@@ -1926,10 +2459,12 @@ class Registry:
             raise self._conflict("the need is no longer open: the first "
                                  "acceptance already resolved it")
         if imposed == "accepted":
-            if self._envelope_ok(d) is False:
-                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"))
-            if d.get("signature") and not self.verify_delivery(did)["valid"]:
-                raise GuildError(i18n.t("registry.delivery_signature_unverifiable"))
+            if self._envelope_ref_ok(d) is False:
+                raise GuildError(i18n.t("registry.delivery_envelope_fingerprint"),
+                                 code="envelope_fingerprint", status=409)
+            if not self.verify_delivery(did)["acceptable"]:
+                raise GuildError(i18n.t("registry.delivery_signature_unverifiable"),
+                                 code="invalid_signature", status=403)
         idempotent = None
         with self._write_tx():
             # Re-comprobar DENTRO del candado: dos veredictos en paralelo
@@ -1958,10 +2493,15 @@ class Registry:
                     (did, marketplace.canonical_json(verdict), vhash,
                      signature, imposed, _now()))
                 if imposed in ("accepted", "returned"):
+                    snapshot = (json.dumps(self._skills_snapshot_for(
+                        d["author_id"], post["id"], d.get("skills_covered"),
+                        (conn["requester_id"], conn["target_id"])))
+                        if imposed == "accepted" else "")
                     cur = self.db.execute(
-                        "UPDATE deliveries SET status=?, applied=0, decided_at=?"
+                        "UPDATE deliveries SET status=?, applied=0,"
+                        " verified_skills_snapshot=?, decided_at=?"
                         " WHERE id=? AND status='proposed'",
-                        (imposed, _now(), did))
+                        (imposed, snapshot, _now(), did))
                     if not cur.rowcount:
                         raise self._conflict(
                             "the delivery changed while validating")
@@ -1983,17 +2523,19 @@ class Registry:
         return {"delivery": self.get_delivery(did), "verdict": verdict,
                 "outcome": imposed, "idempotent": False}
 
-    def list_deliveries(self, connection_id):
+    def list_deliveries(self, connection_id, limit=None, offset=0):
+        limit, offset = _page(limit, offset)
         return [self.get_delivery(r["id"]) for r in self.db.execute(
-            "SELECT id FROM deliveries WHERE connection_id=? ORDER BY created_at",
-            (connection_id,))]
+            "SELECT id FROM deliveries WHERE connection_id=?"
+            " ORDER BY created_at LIMIT ? OFFSET ?",
+            (connection_id, limit, offset))]
 
     # --------------------------------------------------------- reputación
     def add_rating(self, rater_id, ratee_id, useful, clear, on_time,
                    connection_id=None, comment=""):
         for v in (useful, clear, on_time):
             if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 5):
-                raise GuildError(i18n.t("registry.rating_range"))
+                raise GuildError(i18n.t("registry.rating_range"), code="rating_range", status=422)
         comment = _text(comment, "comment", 500)
         ratee_id = _id_text(ratee_id, "ratee_id")
         if connection_id:
@@ -2006,10 +2548,13 @@ class Registry:
             raise self._invalid("invalid_rating: a rating needs its connection")
         conn = self.get_connection(connection_id)
         if not conn:
-            raise GuildError(i18n.t("registry.connection_missing"))
+            raise GuildError(i18n.t("registry.connection_missing"), code="connection_missing", status=404)
         if rater_id == ratee_id or {rater_id, ratee_id} != {
                 conn["requester_id"], conn["target_id"]}:
             raise self._forbidden("only the two parties rate each other")
+        self._checked_roles(conn)
+        self._guard(conn, rater_id, trust=True)
+        _no_credentials(comment)
         with self._write_tx():  # tope de pareja atómico: 6 hilos, 3 ratings
             decided = self.db.execute(
                 "SELECT 1 FROM deliveries WHERE connection_id=?"
@@ -2045,57 +2590,118 @@ class Registry:
                 "UPDATE profiles SET reputation_score=?, ratings_count=? WHERE id=?",
                 (round(float(rows["avg_score"]), 2), int(rows["n"]), ratee_id))
             self._event(rater_id, "rating_added",
-                           f"→ {ratee_id}: útil {useful} · claro {clear} · a tiempo {on_time}")
+                           f"→ {ratee_id}: useful {useful} · clear {clear} · on time {on_time}")
         return self.get_profile(ratee_id)
 
-    def list_ratings(self, ratee_id):
+    def list_ratings(self, ratee_id, limit=None, offset=0):
+        limit, offset = _page(limit, offset)
         return [dict(r) for r in self.db.execute(
-            "SELECT * FROM ratings WHERE ratee_id=? ORDER BY created_at DESC", (ratee_id,))]
+            "SELECT * FROM ratings WHERE ratee_id=? ORDER BY created_at DESC"
+            " LIMIT ? OFFSET ?", (ratee_id, limit, offset))]
 
     # ------------------------------------------------------------ seguridad
     def block(self, blocker_id, blocked_id, reason=""):
         blocked_id = _id_text(blocked_id, "blocked_id")
         reason = _text(reason, "reason", 500)
         if not self.get_profile(blocked_id):
-            raise GuildError(i18n.t("registry.profile_missing"))
+            raise GuildError(i18n.t("registry.profile_missing"),
+                             code="not_found", status=404)
         self.db.execute(
             "INSERT OR REPLACE INTO blocks(blocker_id,blocked_id,reason,created_at)"
             " VALUES(?,?,?,?)", (blocker_id, blocked_id, reason, _now()))
         self.db.commit()
         self.log_event(blocker_id, "blocked", f"→ {blocked_id}: {reason}")
 
+    def unblock(self, blocker_id, blocked_id):
+        """Only the blocker thaws their own block (v0.10)."""
+        with self._write_tx():
+            cur = self.db.execute(
+                "DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?",
+                (blocker_id, _id_text(blocked_id, "blocked_id")))
+            if cur.rowcount:
+                self._event(blocker_id, "unblocked", f"→ {blocked_id}")
+        return {"ok": True}
+
+    def _refresh_suspension(self, reported_id):
+        distinct = self.db.execute(
+            "SELECT COUNT(DISTINCT reporter_id) FROM reports"
+            " WHERE reported_id=? AND created_at>=?",
+            (reported_id, _now() - REPORT_WINDOW_S)).fetchone()[0]
+        suspended = distinct >= self.limits["report_suspension_threshold"]
+        cur = self.db.execute(
+            "UPDATE profiles SET suspended=? WHERE id=? AND suspended<>?",
+            (1 if suspended else 0, reported_id, 1 if suspended else 0))
+        if cur.rowcount:
+            self._event(reported_id,
+                        "suspended" if suspended else "unsuspended",
+                        f"{distinct} distinct reporters in 90 days")
+        return distinct
+
     def report(self, reporter_id, reported_id, reason=""):
+        """Reports need a real interaction (v0.10): an approved channel
+        either way, or contact the REPORTED party initiated. Three
+        fresh strangers can no longer suspend anyone, and initiating
+        contact yourself does not manufacture standing. One report
+        per pair, a daily cap, a 90-day window, and withdrawal
+        reverses a suspension that no longer meets the threshold.
+        Sybil with real approved channels is still not solved."""
         reported_id = _id_text(reported_id, "reported_id")
         reason = _text(reason, "reason", 500)
         if reporter_id == reported_id:
-            raise GuildError(i18n.t("registry.report_self"))
+            raise GuildError(i18n.t("registry.report_self"),
+                             code="invalid", status=422)
         if not self.get_profile(reported_id):
-            raise GuildError(i18n.t("registry.profile_missing"))
+            raise GuildError(i18n.t("registry.profile_missing"),
+                             code="not_found", status=404)
         rid = _id()
         with self._write_tx():
+            interacted = self.db.execute(
+                "SELECT 1 FROM connections WHERE"
+                " ((requester_id=? AND target_id=?)"
+                "  OR (requester_id=? AND target_id=?))"
+                " AND (status='approved'"
+                "      OR (requester_id=? AND target_id=?)) LIMIT 1",
+                (reporter_id, reported_id, reported_id, reporter_id,
+                 reported_id, reporter_id)).fetchone()
+            if interacted is None:
+                raise self._forbidden(
+                    "a report needs a prior interaction: an approved "
+                    "channel, or contact the reported party initiated")
+            if self.db.execute(
+                    "SELECT 1 FROM reports WHERE reporter_id=?"
+                    " AND reported_id=?", (reporter_id, reported_id)).fetchone():
+                raise self._conflict("already reported this profile")
+            if self.db.execute(
+                    "SELECT COUNT(*) FROM reports WHERE reporter_id=?"
+                    " AND created_at>?", (reporter_id, _now() - 86400)
+                    ).fetchone()[0] >= MAX_REPORTS_PER_DAY:
+                raise self._conflict("report limit for today")
             self.db.execute(
                 "INSERT INTO reports(id,reporter_id,reported_id,reason,created_at)"
                 " VALUES(?,?,?,?,?)", (rid, reporter_id, reported_id, reason, _now()))
             self._event(reporter_id, "reported", f"→ {reported_id}: {reason}")
-            distinct = self.db.execute(
-                "SELECT COUNT(DISTINCT reporter_id) FROM reports WHERE reported_id=?",
-                (reported_id,)).fetchone()[0]
-            if distinct >= self.limits["report_suspension_threshold"]:
-                cur = self.db.execute(
-                    "UPDATE profiles SET suspended=1 WHERE id=? AND suspended=0",
-                    (reported_id,))
-                if cur.rowcount:
-                    self._event(reported_id, "suspended",
-                                f"{distinct} reportes de perfiles distintos "
-                                "(umbral alcanzado): fuera del matching "
-                                "hasta revisión")
+            self._refresh_suspension(reported_id)
         return rid
 
-    def reports_against(self, reported_id):
+    def withdraw_report(self, reporter_id, reported_id):
+        with self._write_tx():
+            cur = self.db.execute(
+                "DELETE FROM reports WHERE reporter_id=? AND reported_id=?",
+                (reporter_id, _id_text(reported_id, "reported_id")))
+            if cur.rowcount:
+                self._event(reporter_id, "report_withdrawn",
+                            f"→ {reported_id}")
+                self._refresh_suspension(reported_id)
+        return {"ok": True}
+
+    def reports_against(self, reported_id, limit=None, offset=0):
+        limit, offset = _page(limit, offset)
         return [dict(r) for r in self.db.execute(
-            "SELECT * FROM reports WHERE reported_id=? ORDER BY created_at", (reported_id,))]
+            "SELECT * FROM reports WHERE reported_id=? ORDER BY created_at"
+            " LIMIT ? OFFSET ?", (reported_id, limit, offset))]
 
     def stats(self):
+        self._expire_suspensions()
         def n(q):
             return self.db.execute(q).fetchone()[0]
         return {

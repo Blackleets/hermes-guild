@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PRUEBA DEL PUENTE CLAUDE ↔ HERMES — GUILD v0.7.0 «Sobre».
+"""PRUEBA DEL PUENTE CLAUDE ↔ HERMES — nació en v0.7.0; corre la versión del árbol. Sin Hermes ni Muse reales: handler local + GuildClient.
 
 Convierte el «Muse se une como puente» de la narrativa en un
 hecho ejercitado en local, con las dos superficies REALES que

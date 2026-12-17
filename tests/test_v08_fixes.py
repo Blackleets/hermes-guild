@@ -33,6 +33,7 @@ import tools
 from guild import i18n, paths, runtime, transport as transport_mod
 from guild.registry import GuildError, Registry
 from guild.server import make_server
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -190,9 +191,9 @@ def test_registry_rejects_invalid_handles(tmp_path):
     try:
         for bad in ("bad handle", "hola!", "a/b", "../evil", "🚀rocket", ""):
             with pytest.raises(GuildError):
-                reg.create_profile(bad, "X", "hermes")
+                make_profile(reg, bad, "X", "hermes")
         for good in ("marco_2", "lee-dev", "a", "remove"):
-            prof = reg.create_profile(good, "X", "hermes")
+            prof = make_profile(reg, good, "X", "hermes")
             assert prof["handle"] == good
     finally:
         reg.close()
@@ -231,10 +232,11 @@ def test_peer_transport_refuses_invalid_handle_without_calling(tmp_path, monkeyp
 
 def _two_profiles(tmp_path):
     reg = Registry(str(paths.db_path()))
-    lee = reg.create_profile("lee", "Lee", "hermes")
-    marco = reg.create_profile("marco", "Marco", "hermes")
+    lee = make_profile(reg, "lee", "Lee", "hermes")
+    marco = make_profile(reg, "marco", "Marco", "hermes")
     paths.state_path().write_text(json.dumps(
-        {"profile_id": lee["id"], "handle": "lee", "api_key": lee["api_key"]}))
+        {"profile_id": lee["id"], "handle": "lee", "api_key": lee["api_key"],
+         "origin": runtime.current_origin()}))
     return reg, lee, marco
 
 

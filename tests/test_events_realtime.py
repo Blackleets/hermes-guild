@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 
 from guild.client import GuildClient  # noqa: E402
 from guild.registry import Registry  # noqa: E402
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 
 @pytest.fixture()
@@ -28,7 +29,7 @@ def reg(tmp_path):
 
 
 def mk(reg, handle, skills, langs=("es",), platform="hermes"):
-    return reg.create_profile(handle, handle.title(), platform=platform,
+    return make_profile(reg, handle, handle.title(), platform=platform,
                               skills_offered=skills, languages=list(langs),
                               timezone="Europe/Madrid")
 
@@ -42,7 +43,7 @@ def test_events_for_relevancia_y_cursor(reg):
     conn = reg.request_connection(marco["id"], lee["id"], post_id=post["id"],
                                   message="puedo ayudar")
     reg.decide_connection(conn["id"], approve=True, actor_id=lee["id"])
-    d = reg.create_delivery(conn["id"], marco["id"], "Truss Baseten", "resumen")
+    d = signed_delivery(reg, conn["id"], marco["id"], "Truss Baseten", "resumen")
     reg.decide_delivery(d["id"], accept=True, actor_id=lee["id"])
 
     # --- Marco (solicitante y autor de la entrega)
@@ -138,7 +139,7 @@ def test_watch_events_match_new(tmp_path):
             time.sleep(0.3)
             reg2 = Registry(db)
             try:
-                marco = reg2.create_profile(
+                marco = make_profile(reg2,
                     "marco", "Marco", platform="hermes",
                     skills_offered=["baseten"], languages=["es"],
                     timezone="Europe/Madrid")
@@ -172,7 +173,7 @@ def test_comando_watch(tmp_path, monkeypatch):
     reg2 = Registry(db_path())
     try:
         lee_id = reg2.get_profile_by_handle("lee")["id"]
-        marco = reg2.create_profile("marco", "Marco", platform="hermes",
+        marco = make_profile(reg2, "marco", "Marco", platform="hermes",
                                     skills_offered=["baseten"], languages=["es"])
         marco_id = marco["id"]
     finally:

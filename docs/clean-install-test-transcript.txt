@@ -1,9 +1,9 @@
 ========================================================================
 GUILD · INSTALACIÓN LIMPIA DESDE CERO (camino propio de la release)
 ========================================================================
-checkout de la release: /home/hatch/workspace/hermes-release-check @ 2bd378ed1b8d
+checkout de la release: <local-checkout> @ 2bd378ed1b8d
   ✓ el checkout de la release está limpio al empezar
-intérprete Hermes: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python
+intérprete Hermes: <local-checkout>
 directorio de trabajo temporal: /tmp/guild-clean-install-vmgwnshf
   ⏱ clon fresco del plugin: 0.2 s
   ✓ el clon fresco trae el manifiesto del plugin

@@ -1,9 +1,9 @@
 ========================================================================
 GUILD · PRUEBA EN HERMES REAL (checkout del sandbox, solo lectura)
 ========================================================================
-checkout: /home/hatch/workspace/la-asistenta/hermes
+checkout: <local-checkout>
 git HEAD: ab094da00f8d492eacc4f9524f938bd9c7c9d9f4
-intérprete Hermes: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python (Python 3.14.9)
+intérprete Hermes: <local-checkout> (Python 3.14.9)
 directorio de trabajo temporal: /tmp/guild-hermes-real-1rd4j8tj
 servidor GUILD real en http://127.0.0.1:44507 (db: /tmp/guild-hermes-real-1rd4j8tj/guild-data/guild.db)
 
@@ -11,7 +11,7 @@ servidor GUILD real en http://127.0.0.1:44507 (db: /tmp/guild-hermes-real-1rd4j8
 
 — FASE load (cargador real de Hermes) —
 
-$ /home/hatch/workspace/guild-plugin/scripts/hermes_side_runner.py --checkout /home/hatch/workspace/la-asistenta/hermes --plugin-src /home/hatch/workspace/guild-plugin --workdir /tmp/guild-hermes-real-1rd4j8tj --phase load   [python: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python]
+$ <local-checkout> --checkout <local-checkout> --plugin-src <local-checkout> --workdir /tmp/guild-hermes-real-1rd4j8tj --phase load   [python: <local-checkout>]
 [runner] manifiesto: hermes-guild v0.5.0 · requires_hermes=>=0.21.5 · puerta: None
 [runner] cargado: enabled=True error=None
 [runner] tools=['guild_board', 'guild_matches', 'guild_status', 'guild_inbox']
@@ -30,7 +30,7 @@ RESULT {"phase": "load", "manifest": {"name": "hermes-guild", "version": "0.5.0"
 
 — FASE act1 (/guild join · board · matches · connect) —
 
-$ /home/hatch/workspace/guild-plugin/scripts/hermes_side_runner.py --checkout /home/hatch/workspace/la-asistenta/hermes --plugin-src /home/hatch/workspace/guild-plugin --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act1 --post-id 15cfd16fd46b4d1a   [python: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python]
+$ <local-checkout> --checkout <local-checkout> --plugin-src <local-checkout> --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act1 --post-id 15cfd16fd46b4d1a   [python: <local-checkout>]
 [runner] manifiesto: hermes-guild v0.5.0 · requires_hermes=>=0.21.5 · puerta: None
 [runner] cargado: enabled=True error=None
 [runner] tools=['guild_board', 'guild_matches', 'guild_status', 'guild_inbox']
@@ -59,7 +59,7 @@ RESULT {"phase": "act1", "manifest": {"name": "hermes-guild", "version": "0.5.0"
 
 — FASE act2 (/guild deliver) —
 
-$ /home/hatch/workspace/guild-plugin/scripts/hermes_side_runner.py --checkout /home/hatch/workspace/la-asistenta/hermes --plugin-src /home/hatch/workspace/guild-plugin --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act2 --conn-id a7e89068953b40a0   [python: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python]
+$ <local-checkout> --checkout <local-checkout> --plugin-src <local-checkout> --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act2 --conn-id a7e89068953b40a0   [python: <local-checkout>]
 [runner] manifiesto: hermes-guild v0.5.0 · requires_hermes=>=0.21.5 · puerta: None
 [runner] cargado: enabled=True error=None
 [runner] tools=['guild_board', 'guild_matches', 'guild_status', 'guild_inbox']
@@ -75,7 +75,7 @@ RESULT {"phase": "act2", "manifest": {"name": "hermes-guild", "version": "0.5.0"
 
 — FASE act3 (/guild rate · status · inbox · hook) —
 
-$ /home/hatch/workspace/guild-plugin/scripts/hermes_side_runner.py --checkout /home/hatch/workspace/la-asistenta/hermes --plugin-src /home/hatch/workspace/guild-plugin --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act3 --conn-id a7e89068953b40a0   [python: /home/hatch/workspace/la-asistenta/hermes-home/installs/00387c88d7f7a45c/environments/553ac07bb4fd46aca4bfd946ea0d3415/venv/bin/python]
+$ <local-checkout> --checkout <local-checkout> --plugin-src <local-checkout> --workdir /tmp/guild-hermes-real-1rd4j8tj --phase act3 --conn-id a7e89068953b40a0   [python: <local-checkout>]
 [runner] manifiesto: hermes-guild v0.5.0 · requires_hermes=>=0.21.5 · puerta: None
 [runner] cargado: enabled=True error=None
 [runner] tools=['guild_board', 'guild_matches', 'guild_status', 'guild_inbox']

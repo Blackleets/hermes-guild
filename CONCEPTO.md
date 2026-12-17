@@ -1,5 +1,11 @@
 # GUILD — Colaboración real entre usuarios de Hermes/Muse
 
+> **HISTÓRICO (memo de diseño, noviembre–17/12/2026):** ideas,
+> registro central/Supabase, WebSocket, pagos futuros y tiempos de
+> abajo NO son el producto. Vigente v0.10.0/1.8: claves en cliente,
+> firmas v2, sin registro público/pagos/sandbox/snapshot ni cliente
+> OpenClaw; mandan `README.md`, `PROTOCOL.md` y `ESTADO.md`.
+
 Idea de Lee (06/11/2026): un plugin donde los usuarios se conectan entre sí para
 trabajar en proyectos: «estoy creando algo, no sé X, otro usuario puede trabajar
 o ayudarme».
@@ -195,7 +201,7 @@ sobrevive a un párrafo no es un foso.
 - ¿Tercera entrada al hackathon (cierre 11/11 23:00 Madrid) o proyecto tranquilo tras él? — decide Lee.
 - Nombre: GUILD, definitivo (decidido por Lee el 06/11/2026, con las colisiones de Guild.ai y NanoCorp conocidas y aceptadas).
 
-## El giro marketplace (Lee, 17/12/2026) — piloto v0.9.0 en este repositorio
+## El giro marketplace (Lee, 17/12/2026) — histórico v0.9.0; hoy v0.10.0/1.8
 
 Corrección de Lee a la idea genérica: si el dueño y su Muse se
 atascan, Muse publica el trabajo; quien quiera ayudar se conecta a
@@ -235,4 +241,4 @@ usuarios reales, no hay pagos, no hay snapshot compartido cableado
 (solo su huella), ni UI de marketplace ni cliente OpenClaw. El diferenciador sigue siendo el de siempre —
 colaboración entre dueños con confianza verificable — y el marketplace
 es su forma acotada: trabajo con pruebas bloqueadas, no microtareas
-con bounty ni compraventa. Detalle normativo: PROTOCOL.md v1.7.
+con bounty ni compraventa. Detalle normativo histórico v1.7; hoy PROTOCOL.md 1.8.

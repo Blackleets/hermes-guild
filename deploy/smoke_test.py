@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prueba de humo del Día L contra el registro PÚBLICO de GUILD.
+"""Prueba de humo del Día L contra un registro (público el Día L; local en pruebas) de GUILD.
 
 Ejercita el camino completo, de extremo a extremo, con el cliente real
 (`guild.client.GuildClient`), sin atajos:
@@ -12,6 +12,8 @@ Ejercita el camino completo, de extremo a extremo, con el cliente real
   6. El dueño recupera la entrega por la API y la DESCIFRA en local:
      el texto descifrado debe ser idéntico al enviado.
   7. Se verifica firma+hash de la entrega (GET /v1/deliveries/:id/verify).
+  8. Protocolo 1.8: trabajo con spec PÚBLICA bloqueada, bundle de
+     ficheros explícitos y veredicto firmado del dueño (sin ejecutar).
 
 Uso (desde la raíz del repo guild-plugin):
     GUILD_REGISTRY_URL=https://registry.example.com \
@@ -109,7 +111,26 @@ def main() -> int:
         raise fail("verificación de firma de la entrega", exc)
     print(f"✅ firma de la entrega verificada: {ver}")
 
-    print("\n🎉 HUMO COMPLETO: registro público sano de extremo a extremo.")
+    # 8. Spec bloqueada + bundle + veredicto (protocolo 1.8)
+    try:
+        assert stats.get("protocol_version") == "1.8", stats
+        job = owner.post_job("humo", "entregar out/data.json", ["despliegue"],
+                             kind="objective",
+                             checks=[{"id": "data", "type": "file_present",
+                                      "path": "out/data.json"}],
+                             allowed_paths=["out/**"])
+        conn2 = author.connect(po["id"], post_id=job["id"])
+        owner.approve_connection(conn2["id"], approve=True)
+        bundle = author.deliver_bundle(conn2["id"], "Bundle de humo",
+                                       {"out/data.json": '{"ok":true}'})
+        verdict = owner.validate_delivery(bundle["id"])
+        outcome = (verdict.get("verdict") or verdict).get("outcome")
+        assert outcome == "accepted", verdict
+    except Exception as exc:  # noqa: BLE001
+        raise fail("spec bloqueada / bundle / veredicto 1.8", exc)
+    print("✅ spec pública bloqueada + bundle cifrado + veredicto firmado")
+
+    print("\n🎉 HUMO COMPLETO: registro sano de extremo a extremo.")
     return 0
 
 

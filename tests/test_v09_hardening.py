@@ -207,7 +207,7 @@ def test_http_concurrent_writers_and_readers(http):
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(work, range(12)))
     assert len({r[0] for r in results}) == 12
-    assert all(r[1] == "1.7" and r[0] == r[2] for r in results)
+    assert all(r[1] == "1.8" and r[0] == r[2] for r in results)
 
 
 # ------------------------------------------------------------------ 5. HTTP

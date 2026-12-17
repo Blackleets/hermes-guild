@@ -30,6 +30,7 @@ import pytest
 
 from guild.client import GuildClient
 from guild.registry import GuildError, Registry
+from guild_testkit import make_profile, signed_delivery  # noqa: E402
 
 SECRETO = "SOBRE-DESDE-COMANDOS-41c2 :: el truss firmado va en el sobre"
 
@@ -45,7 +46,7 @@ def _setup(tmp_path, monkeypatch):
         'join @lee "Lee Renteria" hermes skills=python idiomas=es')
     from guild.paths import db_path
     reg = Registry(db_path())
-    marco = reg.create_profile("marco", "Marco", platform="hermes",
+    marco = make_profile(reg, "marco", "Marco", platform="hermes",
                                skills_offered=["baseten"], languages=["es"])
     lee_id = reg.get_profile_by_handle("lee")["id"]
     conn = reg.request_connection(marco["id"], lee_id, message="colaboro")

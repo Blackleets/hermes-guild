@@ -1,5 +1,8 @@
 # Prueba en Hermes real — GUILD v0.5.0 (Pieza 1 «Credibilidad»)
 
+> **HISTÓRICO:** evidencia de la versión que nombra este informe, no de v0.10.0/1.8. Rutas locales saneadas. QA vigente: `../TESTING.md` y `v010-qa-20261217.md`.
+
+
 **Fecha:** 2026-11-06 · **Resultado: 13/13 comprobaciones en verde,
 exit 0, sin tracebacks.** Transcripción completa de la corrida:
 `docs/hermes-real-test-transcript.txt` (única redacción: la API key
@@ -9,7 +12,7 @@ de un perfil de un registro efímero que se borró al terminar).
 
 | Pieza | Valor real |
 |---|---|
-| Checkout de Hermes | `~/workspace/la-asistenta/hermes` (árbol de desarrollo del proyecto La Asistenta, **no una release oficial**) |
+| Checkout de Hermes | `<local-checkout>` (árbol de desarrollo del proyecto La Asistenta, **no una release oficial**) |
 | git HEAD del checkout | `ab094da00f8d492eacc4f9524f938bd9c7c9d9f4` (2026-10-27) |
 | Versión según el propio Hermes | `hermes_cli.__release_date__ = "2026.9.24"`; `get_version_info()` → `base_version='unknown'`, `derived_version='git.ab094da'`, rama `main`, árbol limpio. Es un checkout sin sello de release: **no se puede afirmar un número de versión oficial** |
 | Intérprete usado | El venv que PM provisiona para ese checkout (`hermes-home/installs/…/environments/…/venv/bin/python`), **Python 3.14.9** — el Python del sistema no sirve (le falta `ruamel.yaml`, dependencia de `hermes_cli`) |
@@ -124,7 +127,7 @@ skill `baseten` verificada**. Marco valoró a Lee (5,4,5) → **Lee:
 ## Reproducir
 
 ```bash
-cd ~/workspace/guild-plugin
+cd <local-checkout>
 .venv/bin/python scripts/demo_hermes_real.py   # autodetecta el venv de Hermes
 # GUILD_HERMES_PYTHON=<python> GUILD_HERMES_CHECKOUT=<ruta> para fijarlos
 ```

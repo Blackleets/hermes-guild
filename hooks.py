@@ -14,6 +14,7 @@ inbox empties, the marker resets and a later item notifies again.
 from __future__ import annotations
 
 import logging
+import time
 
 try:
     from .guild import i18n, runtime
@@ -31,10 +32,7 @@ def inbox_summary_line(inbox: dict) -> str | None:
     """The inbox line: "📥 GUILD: 1 connection and 1 delivery are
     waiting for your decision" (+ new matches when there are any), in
     the UI language. None when there is nothing pending."""
-    counts = (inbox or {}).get("counts") or {}
-    nc = int(counts.get("connections") or 0)
-    nd = int(counts.get("deliveries") or 0)
-    nm = int(counts.get("new_matches") or 0)
+    nc, nd, nm = _pending_counts(inbox)
     parts = []
     if nc:
         parts.append(_plural(nc, "hook.conn_one", "hook.conn_many"))
@@ -51,36 +49,74 @@ def inbox_summary_line(inbox: dict) -> str | None:
     return line
 
 
+def _count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, min(10 ** 6, int(value))) if value == value else 0
+
+
 def _pending_counts(inbox: dict) -> tuple[int, int, int]:
-    counts = (inbox or {}).get("counts") or {}
-    return (int(counts.get("connections") or 0),
-            int(counts.get("deliveries") or 0),
-            int(counts.get("new_matches") or 0))
+    counts = (inbox or {}).get("counts") if isinstance(inbox, dict) else {}
+    counts = counts if isinstance(counts, dict) else {}
+    return (_count(counts.get("connections")),
+            _count(counts.get("deliveries")),
+            _count(counts.get("new_matches")))
 
 
-def _my_inbox():
-    """(client, inbox) for the joined profile, or (None, None).
-    The caller closes the client."""
-    state = runtime.load_state()
+HOOK_TIMEOUT = 2.5       # TOTAL hook budget, all calls included
+CACHE_TTL = 60.0         # remote inbox: at most one call a minute
+BACKOFF_TTL = 300.0      # after a failure, leave the registry alone
+_cache: dict = {}  # (origin, profile_id) -> entry: never across profiles
+
+
+def _my_inbox(timeout=HOOK_TIMEOUT):
+    """(client, inbox) or (None, None); caller closes the client.
+    Remote: 2.5s timeout, 60s cache, 5-minute backoff after a
+    failure. Local SQLite is fast and read fresh. Only COUNTS ever
+    leave this module — no third-party text enters the context."""
+    state = runtime.bound_state()
     if not state.get("profile_id"):
         return None, None
-    client = runtime.get_client()
+    remote = bool(runtime.registry_url())
+    now = time.monotonic()
+    entry = _cache.setdefault((runtime.current_origin(), state["profile_id"]),
+                              {"at": 0.0, "inbox": None, "fail_until": 0.0})
+    if remote and now < entry["fail_until"]:
+        return None, None
+    client = runtime.get_client(timeout=max(0.1, timeout))
+    if remote and entry["inbox"] is not None and now - entry["at"] < CACHE_TTL:
+        return client, entry["inbox"]
     try:
-        return client, client.inbox()
+        inbox = client.inbox()
     except Exception:
+        if remote:
+            entry["fail_until"] = now + BACKOFF_TTL
         client.close()
         raise
+    if remote:
+        entry.update(at=now, inbox=inbox)
+    return client, inbox
 
 
 def on_session_start(**kwargs):
     try:
-        state = runtime.load_state()
+        state = runtime.bound_state()
         if not state.get("profile_id"):
             return None
-        client = runtime.get_client()
+        started = time.monotonic()
+        client = runtime.get_client(timeout=HOOK_TIMEOUT)
         try:
             client.heartbeat()
-            return inbox_summary_line(client.inbox())
+        finally:
+            client.close()
+        remaining = HOOK_TIMEOUT - (time.monotonic() - started)
+        if remaining <= 0.1:
+            return None   # heartbeat ate the budget; the turn goes on
+        client, inbox = _my_inbox(timeout=remaining)
+        if client is None:
+            return None
+        try:
+            return inbox_summary_line(inbox)
         finally:
             client.close()
     except Exception as exc:  # a hook must never break the session

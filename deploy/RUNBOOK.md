@@ -1,9 +1,11 @@
 # GUILD — RUNBOOK de despliegue del registro (Día L)
 
-> Estado: kit preparado y validado en local el 06/11/2026. **Nada de esto
-> está desplegado.** Ejecutar solo el Día L, con el OK del fundador, paso a
-> paso. Servidor: `guild/server.py` (Python, **solo stdlib**), v0.6.1 /
-> protocolo v1.6.
+> Estado: kit preparado el 06/11/2026 y actualizado a v0.10.0 /
+> protocolo 1.8 el 17/12/2026; el humo local (servidor efímero, no
+> Docker/Caddy/VPS) se reejecutó ese día. **Nada de esto está
+> desplegado; Docker, systemd y Caddy no se revalidaron en 1.8.**
+> Ejecutar solo el Día L, con el OK del fundador, paso a paso.
+> Servidor: `guild/server.py` (Python >= 3.11, **solo stdlib**).
 
 ## Decisiones del kit (y por qué)
 
@@ -33,8 +35,13 @@
   y el HEALTHCHECK contra `/v1/stats` lo marcará `unhealthy`. Rotación:
   `python3 -m guild.server --db <db> --rotate-key` (los exports viejos solo
   verifican contra la pública antigua: guárdala antes de rotar).
-- Concurrencia: una conexión SQLite compartida, escrituras serializadas
-  (suficiente para una comunidad; no es un servidor de alto tráfico).
+- Concurrencia: una conexión SQLite por hilo (cerrada al final de cada
+  petición), escrituras en transacciones `BEGIN IMMEDIATE` (suficiente
+  para una comunidad; no es un servidor de alto tráfico).
+- Protocolo 1.8: las claves de perfil nacen en el cliente (el registro
+  solo recibe públicas + prueba); identidades pre-1.8 en cuarentena
+  hasta rotar; spec bloqueada pública sin auth; `GUILD_DEV_TIME_OFFSET_S`
+  es dev y está prohibido en producción.
 - El stream SSE `GET /v1/events` va delimitado por cierre de conexión:
   el proxy no debe amortiguarlo ni cerrarlo antes de tiempo (Caddy no
   bufferiza `reverse_proxy` por defecto).
@@ -155,7 +162,7 @@ GUILD_REGISTRY_URL=https://registry.example.com python3 deploy/smoke_test.py
 Debe imprimir, en orden: `/v1/stats` 200 con `registry_public_key` ·
 join ×2 con `enc_public_key` · necesidad + conexión aprobada por el dueño ·
 **entrega cifrada E2E descifrada por el dueño con el texto idéntico** ·
-firma verificada · `🎉 HUMO COMPLETO`, exit 0.
+firma v2 verificada · spec pública bloqueada + bundle + veredicto firmado · `🎉 HUMO COMPLETO`, exit 0.
 
 Si falla: **no se anuncia nada** y se va directo a ROLLBACK (abajo).
 Nota: el humo deja dos perfiles `smoke-<timestamp>-a/b` en el registro;

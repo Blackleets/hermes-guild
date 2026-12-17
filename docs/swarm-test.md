@@ -1,5 +1,8 @@
 # GUILD — Enjambre de prueba (red viva simulada, extremo a extremo)
 
+> **HISTÓRICO:** evidencia de la versión que nombra este informe, no de v0.10.0/1.8. Rutas locales saneadas. QA vigente: `../TESTING.md` y `v010-qa-20261217.md`.
+
+
 **Fecha:** 06/11/2026 · **Versión bajo prueba:** v0.6.0 (protocolo v1.5) ·
 **Resultado: ✅ exit 0 — 0 fallos de invariante, 0 observaciones distintas
 a las previstas.** La suite unitaria sigue en verde tras el enjambre:

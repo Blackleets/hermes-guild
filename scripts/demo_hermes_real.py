@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""PRUEBA EN HERMES REAL — GUILD v0.6.0 (la prueba nació en v0.5.0, Pieza 1).
+"""PRUEBA EN HERMES REAL — la prueba nació en v0.5.0; corre la versión del árbol.
 
 Levanta un servidor GUILD real (HTTP) y ejercita el plugin cargado
 con el cargador REAL de un checkout de Hermes Agent del sandbox
-(~/workspace/la-asistenta/hermes, solo lectura: el plugin se copia a
+(GUILD_HERMES_CHECKOUT, solo lectura: el plugin se copia a
 un directorio temporal y el checkout no se modifica).
 
 Flujo:
@@ -21,9 +21,8 @@ Flujo:
     por HTTP.
 
 Uso: .venv/bin/python scripts/demo_hermes_real.py [--keep]
-Intérprete de Hermes: se autodetecta (venv de PM bajo
-la-asistenta/hermes-home/installs); se puede fijar con
-GUILD_HERMES_PYTHON y el checkout con GUILD_HERMES_CHECKOUT.
+Checkout obligatorio: GUILD_HERMES_CHECKOUT. Intérprete:
+GUILD_HERMES_PYTHON o el .venv del checkout. Sin rutas personales.
 
 Sale con código 0 solo si TODAS las comprobaciones pasan, con las
 cifras reales impresas (nada redondeado para la foto).
@@ -47,7 +46,6 @@ from guild.client import GuildClient          # noqa: E402
 from guild.server import make_server          # noqa: E402
 
 HOME = Path.home()
-DEFAULT_CHECKOUT = HOME / "workspace/la-asistenta/hermes"
 RUNNER = ROOT / "scripts" / "hermes_side_runner.py"
 
 CHECKS: list[tuple[str, bool, str]] = []
@@ -61,11 +59,9 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 def find_hermes_python(checkout: Path) -> Path | None:
     override = os.environ.get("GUILD_HERMES_PYTHON")
     candidates = [override] if override else []
-    base = HOME / "workspace/la-asistenta/hermes-home/installs"
-    candidates += sorted(glob.glob(
-        str(base / "*" / "environments" / "*" / "venv" / "bin" / "python")))
-    candidates += sorted(glob.glob(
-        str(base / "*" / "test-environment" / "*" / "venv" / "bin" / "python")))
+    # No personal paths: GUILD_HERMES_PYTHON, else the checkout venv.
+    candidates += [str(checkout / ".venv/bin/python"),
+                   str(checkout / "venv/bin/python")]
     for cand in candidates:
         if not cand:
             continue
@@ -86,7 +82,8 @@ def run_phase(hermes_py: Path, checkout: Path, workdir: Path,
               phase: str, extra: list[str]) -> dict:
     env = dict(os.environ)
     env["HERMES_HOME"] = str(workdir / "hermes-home")
-    env["GUILD_DATA_DIR"] = str(workdir / "guild-data")
+    env["GUILD_DATA_DIR"] = str(workdir / "guild-data")  # server DB only
+    env.pop("GUILD_REGISTRY_URL", None)  # ignored inside Hermes by design
     env["PYTHONIOENCODING"] = "utf-8"
     cmd = [str(hermes_py), str(RUNNER), "--checkout", str(checkout),
            "--plugin-src", str(ROOT), "--workdir", str(workdir),
@@ -109,8 +106,11 @@ def run_phase(hermes_py: Path, checkout: Path, workdir: Path,
 
 def main() -> int:
     keep = "--keep" in sys.argv
-    checkout = Path(os.environ.get("GUILD_HERMES_CHECKOUT",
-                                   str(DEFAULT_CHECKOUT)))
+    if not os.environ.get("GUILD_HERMES_CHECKOUT"):
+        print("✗ set GUILD_HERMES_CHECKOUT to a Hermes checkout "
+              "(and GUILD_HERMES_PYTHON if it has no .venv)")
+        return 2
+    checkout = Path(os.environ["GUILD_HERMES_CHECKOUT"])
     print("=" * 72)
     print("GUILD · PRUEBA EN HERMES REAL (checkout del sandbox, solo lectura)")
     print("=" * 72)
@@ -140,6 +140,11 @@ def main() -> int:
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
+    hermes_home = workdir / "hermes-home"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    (hermes_home / "config.yaml").write_text(
+        "plugins:\n  entries:\n    hermes-guild:\n      settings:\n"
+        f"        registry_url: \"{base}\"\n", encoding="utf-8")
     print(f"servidor GUILD real en {base} (db: {db_file})")
 
     try:
@@ -163,7 +168,7 @@ def main() -> int:
 
         def _watch():
             try:
-                for ev in lee.watch_events(max_events=1, timeout=120):
+                for ev in lee.watch_events(max_events=5, timeout=120):
                     watched.append(ev)
             except Exception as exc:  # la evidencia manda: se reporta
                 print(f"[watch] error: {type(exc).__name__}: {exc}")
@@ -180,7 +185,7 @@ def main() -> int:
         check("registra 4 tools", len(r_load.get("tools", [])) == 4,
               ", ".join(r_load.get("tools", [])))
         check("registra hook on_session_start",
-              r_load.get("hooks") == ["on_session_start"])
+              sorted(r_load.get("hooks", [])) == ["on_session_start", "pre_llm_call"])
         check("registra comando /guild",
               r_load.get("commands") == ["guild"])
         check("registra la skill del plugin",
@@ -208,9 +213,8 @@ def main() -> int:
         watcher.join(timeout=30)
         check("Lee recibió connection_requested EN VIVO por SSE "
               "(sin sondear el inbox)",
-              len(watched) == 1
-              and watched[0].get("kind") == "connection_requested"
-              and watched[0].get("connection_id") == conn_id,
+              any(ev.get("kind") == "connection_requested"
+                  and ev.get("connection_id") == conn_id for ev in watched),
               json.dumps(watched, ensure_ascii=False)[:200])
 
         # — Lee aprueba por HTTP —

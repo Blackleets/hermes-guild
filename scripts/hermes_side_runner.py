@@ -19,7 +19,7 @@ hermes_cli de verdad:
 Salida: líneas legibles + una línea final «RESULT {json}» por fase
 para que el driver verifique sin adivinar.
 Variables de entorno (las fija el driver): HERMES_HOME (temporal),
-GUILD_DATA_DIR (temporal, compartido con el servidor GUILD).
+GUILD_DATA_DIR (solo la DB del servidor demo) y GUILD_REGISTRY_URL.
 """
 from __future__ import annotations
 
@@ -142,9 +142,15 @@ def main() -> int:
             'el despliegue reproducible y revisamos juntos el 403." '
             'contrato="Despliegue FASHN VTON v1.5 reproducible en Baseten" '
             'hecho="URL pública responde y commit con el truss y el adaptador" '
-            "fecha=2026-11-20"))
-        state = json.loads((Path(os.environ["GUILD_DATA_DIR"])
-                            / "state.json").read_text())
+            "fecha=" + __import__("datetime").date.today().isoformat()))
+        # Inside Hermes the plugin data dir is per-profile storage;
+        # GUILD_DATA_DIR only locates the demo SERVER database.
+        try:
+            from plugins.plugin_storage import plugin_data_dir
+            state_dir = Path(plugin_data_dir("hermes-guild"))
+        except ModuleNotFoundError:
+            state_dir = Path(os.environ["GUILD_DATA_DIR"])
+        state = json.loads((state_dir / "state.json").read_text())
         conn_id = latest_connection_id(
             Path(os.environ["GUILD_DATA_DIR"]) / "guild.db",
             state["profile_id"])
